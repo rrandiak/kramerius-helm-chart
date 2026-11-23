@@ -35,8 +35,9 @@ observability:
         # Cron schedule for the monthly DB refresh (default: 5th at 04:00).
         schedule: "0 4 5 * *"
     # In-memory (tmpfs) volume shared between openresty and the vector sidecar.
-    # nginx rotates access.log → access.log.1 every hour via SIGUSR1.
-    # Counts against the pod's memory limit. Keep small — 2 × peak hourly log size.
+    # access.log → access.log.1 rotates when access.log reaches 30% of this size (checked every 10 s).
+    # Counts against the gateway container's memory limit — raise gateway.resources.limits.memory with it.
+    # A larger volume rotates less often, giving Vector more time to catch up when ClickHouse is slow.
     gatewayLogs:
       size: "256Mi"
     resources:

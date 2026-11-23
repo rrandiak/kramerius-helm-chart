@@ -60,6 +60,9 @@ transforms:
     type: remap
     inputs:
       - nginx_access
+    # A line nginx cut short cannot be parsed. Passed on unparsed, it carries Vector's own
+    # RFC 3339 timestamp, which ClickHouse rejects, and the whole batch is dropped with it.
+    drop_on_error: true
     source: |-
       parsed = parse_json!(.message)
       ts, err = parse_timestamp(string!(parsed.time_local), format: "%d/%b/%Y:%H:%M:%S %z")

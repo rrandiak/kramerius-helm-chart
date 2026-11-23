@@ -45,9 +45,16 @@ spec:
               # The shell is PID 1 and ignores signals it does not trap. Pass the stop signal
               # (QUIT from the image, or TERM) on to nginx as QUIT, its graceful shutdown.
               trap 'kill -QUIT $NGINX_PID 2>/dev/null' TERM QUIT INT
-              (while true; do
-                sleep 3600
-                mv /var/log/nginx/access.log /var/log/nginx/access.log.1
+              # Rotate by size, not time: a full in-memory log volume makes nginx drop log lines.
+              # Each file is capped at 30% of the volume, so access.log, access.log.1 and a
+              # replaced access.log.1 that Vector still holds open all fit at once.
+              (LOGS=/var/log/nginx
+              MAX_BYTES=$(( $(df -k $LOGS | awk 'NR==2{print $2}') * 1024 * 3 / 10 ))
+              while true; do
+                sleep 10
+                [ -f $LOGS/access.log ] || continue
+                [ "$(wc -c < $LOGS/access.log)" -ge "$MAX_BYTES" ] || continue
+                mv $LOGS/access.log $LOGS/access.log.1
                 kill -USR1 $NGINX_PID
               done) &
               ROTATE_PID=$!
