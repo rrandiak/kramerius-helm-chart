@@ -13,7 +13,7 @@ checksum() {
   shift
   helm template kramerius "$CHART_ROOT" \
       -f "$CHART_ROOT/values.maximal.yaml" -f "$CHART_ROOT/ci/values.ci.yaml" "$@" |
-    { grep -m1 "checksum/$annotation:" || true; } | awk '{print $2}'
+    awk -v key="checksum/$annotation:" '$1 == key && !found { print $2; found = 1 }'
 }
 
 # expect_rollout <description> <annotation> <rolls|stays> <--set value>
