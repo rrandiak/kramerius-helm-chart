@@ -1,9 +1,19 @@
 # Each mutant is applied to an isolated copy of the current repository.
 - name: lua
+  # Modules the unit tests (ci/lua/, resty) cover. Fast: about a second a mutant.
   files:
-    - files/gateway/*.lua
-  # The unit tests and the gateway run in OpenResty: response_cache and the
-  # access phase are only exercised by the latter.
+    - files/gateway/gateway_common.lua
+    - files/gateway/gateway_config.lua
+    - files/gateway/ratelimiter.lua
+    - files/gateway/sticky_balancer.lua
+  test: ci/lua-cases.sh
+  timeout: 180
+- name: lua-cache
+  # The response cache only runs inside OpenResty, so these mutants also run the
+  # gateway cache test; about 30 s a mutant, keep runs of this group small.
+  files:
+    - files/gateway/response_cache.lua
+    - files/gateway/cache_memory_body.lua
   test: ci/lua-cases.sh && ci/gateway-cache-cases.sh
   timeout: 300
 - name: templates
