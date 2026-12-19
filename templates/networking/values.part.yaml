@@ -25,6 +25,10 @@ networking:
   api:
     host: "k7.example.com"
     tlsSecretName: kramerius-gateway-tls
+    # Source-IP affinity for ingress-nginx; requires real client IP preservation.
+    clientAffinity:
+      enabled: true
+      hashBy: "$remote_addr"
     annotations:
       cert-manager.io/cluster-issuer: letsencrypt
       nginx.ingress.kubernetes.io/real-ip-header: X-Forwarded-For

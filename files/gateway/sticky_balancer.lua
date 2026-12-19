@@ -10,27 +10,14 @@
 
 local _M = {}
 
-local resolver = require "resty.dns.resolver"
+local common = require "gateway_common"
 
 -- per-backend state: { dns_name, port, pods = {"10.0.0.1", ...}, fallback_host }
 local _backends = {}
 local _enabled = false
 local _refresh_interval = 5
-local _nameservers = nil
 
 -- ── helpers ──────────────────────────────────────────────────────────────────
-
-local function get_nameservers()
-    local f = io.open("/etc/resolv.conf", "r")
-    if not f then return { "10.96.0.10" } end
-    local ns = {}
-    for line in f:lines() do
-        local ip = line:match("^nameserver%s+(%S+)")
-        if ip then table.insert(ns, ip) end
-    end
-    f:close()
-    return #ns > 0 and ns or { "10.96.0.10" }
-end
 
 local function parse_host_port(url)
     local host, port = url:match("^https?://([^:/]+):(%d+)")
@@ -39,38 +26,10 @@ local function parse_host_port(url)
     return host or "127.0.0.1", 8080
 end
 
-local function resolve_a_records(dns_name)
-    local r, err = resolver:new{
-        nameservers = _nameservers,
-        retrans = 2,
-        timeout = 2000,
-    }
-    if not r then
-        ngx.log(ngx.WARN, "sticky_balancer: resolver init failed: ", err)
-        return nil
-    end
-
-    local answers, err2 = r:query(dns_name, { qtype = 1 })  -- TYPE_A
-    if not answers or answers.errcode then
-        ngx.log(ngx.WARN, "sticky_balancer: DNS query failed for ",
-            dns_name, ": ", err2 or (answers and answers.errstr) or "unknown")
-        return nil
-    end
-
-    local ips = {}
-    for _, ans in ipairs(answers) do
-        if ans.type == 1 then
-            table.insert(ips, ans.address)
-        end
-    end
-    table.sort(ips)  -- stable ordering keeps logs and round-robin readable
-    return ips
-end
-
 local function refresh(premature)
     if premature then return end
     for _, b in pairs(_backends) do
-        local new_pods = resolve_a_records(b.dns_name)
+        local new_pods = common.resolve_all(b.dns_name)
         if new_pods and #new_pods > 0 then
             b.pods = new_pods
         end
@@ -122,7 +81,6 @@ end
 function _M.init(enabled, refresh_interval)
     _enabled = enabled
     _refresh_interval = refresh_interval or 5
-    _nameservers = get_nameservers()
     ngx.timer.at(0, refresh)
     ngx.timer.every(_refresh_interval, refresh)
 end

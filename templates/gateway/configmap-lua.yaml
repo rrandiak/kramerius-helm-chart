@@ -21,6 +21,8 @@ data:
 {{ .Files.Get "files/gateway/gateway_config.lua" | nindent 4 }}
   ratelimiter.lua: |
 {{ .Files.Get "files/gateway/ratelimiter.lua" | nindent 4 }}
+  peer_sync.lua: |
+{{ .Files.Get "files/gateway/peer_sync.lua" | nindent 4 }}
   gateway_common.lua: |
 {{ .Files.Get "files/gateway/gateway_common.lua" | nindent 4 }}
   response_cache.lua: |

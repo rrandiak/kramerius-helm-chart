@@ -74,6 +74,12 @@ ingress:
 
 ### Gateway API mode
 
+For ingress-nginx, `networking.api.clientAffinity.enabled` enables consistent source-IP hashing
+on the gateway Ingress. The controller must receive the real client address (for example through
+`externalTrafficPolicy: Local` or PROXY protocol); otherwise clients may all hash as one node/LB
+address. Verify the address at the controller and in gateway access logs. Gateway API has no
+standard source-IP hashing policy; configure the implementation-specific equivalent where available.
+
 ```yaml
 gatewayApi:
   enabled: false

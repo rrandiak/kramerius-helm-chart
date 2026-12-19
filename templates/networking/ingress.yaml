@@ -3,6 +3,9 @@
 {{- include "kramerius.networking.validateEdgeHosts" . -}}
 {{- $net := .Values.networking | default dict -}}
 {{- $api := $net.api | default dict -}}
+{{- $affinity := $api.clientAffinity | default dict -}}
+{{- $affinityEnabled := true -}}
+{{- if hasKey $affinity "enabled" -}}{{- $affinityEnabled = $affinity.enabled -}}{{- end -}}
 {{- $pm := $net.processManager | default dict -}}
 {{- $gm := $net.gatewayManager | default dict -}}
 {{- $ad := $net.admin | default dict -}}
@@ -17,10 +20,13 @@ metadata:
   labels:
     {{- include "kramerius.labels" . | nindent 4 }}
     app.kubernetes.io/component: ingress-gateway
-  {{- with $api.annotations }}
+{{- if or $affinityEnabled $api.annotations }}
   annotations:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
+    {{- with $api.annotations }}{{ toYaml . | nindent 4 }}{{- end }}
+    {{- if $affinityEnabled }}
+    nginx.ingress.kubernetes.io/upstream-hash-by: {{ $affinity.hashBy | default "$remote_addr" | quote }}
+    {{- end }}
+{{- end }}
 spec:
   ingressClassName: {{ $net.className }}
   tls:

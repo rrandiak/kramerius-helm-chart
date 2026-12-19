@@ -455,6 +455,34 @@ function _M.resolve_host(host, timeout_ms, retrans, cache_secs)
   return resolve_host(host, timeout_ms or 3000, retrans or 2, cache_secs or 30)
 end
 
+-- Resolve every IPv4 address for a headless Service. DNS answers are kept
+-- sorted so peer comparisons and diagnostics remain stable across refreshes.
+function _M.resolve_all(host, timeout_ms, retrans)
+  if host:match("^%d+%.%d+%.%d+%.%d+$") then return { host } end
+  local resolver = require "resty.dns.resolver"
+  local r, err = resolver:new{
+    nameservers = nameservers(),
+    retrans = retrans or 2,
+    timeout = timeout_ms or 2000,
+  }
+  if not r then
+    ngx.log(ngx.WARN, "resolve_all: resolver init failed for ", host, ": ", err)
+    return nil
+  end
+  local answers, qerr = r:query(host, { qtype = 1 })
+  if not answers or answers.errcode then
+    ngx.log(ngx.WARN, "resolve_all: DNS query failed for ", host, ": ",
+      qerr or (answers and answers.errstr) or "unknown")
+    return nil
+  end
+  local ips = {}
+  for _, answer in ipairs(answers) do
+    if answer.type == 1 then ips[#ips + 1] = answer.address end
+  end
+  table.sort(ips)
+  return ips
+end
+
 -- ── username resolution ──────────────────────────────────────────────────────
 
 local function fetch_username(token, url, tm)

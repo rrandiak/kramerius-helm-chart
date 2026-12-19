@@ -113,14 +113,16 @@ end
 
 -- ── GCRA ─────────────────────────────────────────────────────────────────────
 
-local function gcra_check(dict, key, tat_now, increment, burst_gap, ttl)
+local function gcra_check(dict, key, tat_now, increment, burst_gap, ttl, dict_name)
   -- Returns true (allow) or false, retry_after_secs
   local tat = dict:get(key) or 0
   local now = tat_now
   if now < tat - burst_gap then
     return false, math.ceil((tat - burst_gap) - now)
   end
-  dict:set(key, math.max(now, tat) + increment, ttl)
+  if dict:set(key, math.max(now, tat) + increment, ttl) then
+    require("peer_sync").record(dict_name, key, increment, ttl)
+  end
   return true
 end
 
@@ -186,7 +188,7 @@ function _M.on_access()
       local ttl       = rule.windowSeconds * 2
 
       local allowed, retry_after = gcra_check(
-        ngx.shared.gateway_rl, key, ngx.now(), increment, burst_gap, ttl)
+        ngx.shared.gateway_rl, key, ngx.now(), increment, burst_gap, ttl, "rl")
       if not allowed then
         ngx.status = 429
         ngx.header["Content-Type"] = "text/plain; charset=utf-8"
@@ -226,7 +228,7 @@ function _M.on_header_filter()
 
   local allowed, retry_after = gcra_check(
     ngx.shared.gateway_dl, ngx.ctx.dl_key,
-    ngx.now(), increment, burst_gap, ttl)
+    ngx.now(), increment, burst_gap, ttl, "dl")
 
   if not allowed then
     ngx.ctx.dl_429 = true

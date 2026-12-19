@@ -1,0 +1,10 @@
+{
+  "syncIntervalSeconds": 2,
+  "peak": {"from": 0, "to": 23},
+  "rules": [
+    {"name": "load-global", "endpoints": ["/rate"], "user_refs": [], "rl_window": 60, "rl_peak": 120, "rl_off": 120, "dl_window": 3600, "dl_peak": 1073741824, "dl_off": 1073741824},
+    {"name": "load-profile", "endpoints": ["/rate"], "user_refs": ["load-profile"], "rl_window": 60, "rl_peak": 60, "rl_off": 60, "dl_window": 3600, "dl_peak": 1073741824, "dl_off": 1073741824}
+  ],
+  "users": [{"name": "load-profile", "headers": {"x-load-profile": "higher"}}],
+  "bans": []
+}

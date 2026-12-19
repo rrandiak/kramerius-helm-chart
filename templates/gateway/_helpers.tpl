@@ -42,8 +42,8 @@ True if gateway.caching is enabled and at least one rule uses proxy_cache (needs
 {{- end }}
 
 {{/*
-Lua module ratelimit_config — GCRA burst fractions, poll interval, Redis connection, user resolution URL.
-Consumed by gateway_config.lua and ratelimiter.lua.
+ Lua module ratelimit_config — GCRA bursts, polling, peer sync, Redis and user resolution settings.
+Consumed by gateway_config.lua, ratelimiter.lua and peer_sync.lua.
 */}}
 {{- define "kramerius.gateway.rateLimitConfigLua" -}}
 {{- $rl := .Values.gateway.rateLimiting | default dict -}}
@@ -53,6 +53,13 @@ return {
   rl_burst  = {{ $rl.rlBurst | default 0.5 }},
   dl_burst  = {{ $rl.dlBurst | default 0.5 }},
   poll_secs = {{ .Values.gateway.pollIntervalSeconds | default 5 }},
+  peer_sync = {
+    service = "gateway-openresty-peers.{{ .Values.namespace }}.svc.cluster.local",
+    sync_interval_seconds = {{ (.Values.gateway.peerSync | default dict).syncIntervalSeconds | default 2 }},
+    peer_refresh_seconds = {{ (.Values.gateway.peerSync | default dict).peerRefreshSeconds | default 5 }},
+    max_batch_keys = {{ (.Values.gateway.peerSync | default dict).maxBatchKeys | default 5000 }},
+    max_pending_keys = {{ (.Values.gateway.peerSync | default dict).maxPendingKeys | default 20000 }},
+  },
   redis = {
     host     = "gateway-redis.{{ .Values.namespace }}.svc.cluster.local",
     port     = 6379,

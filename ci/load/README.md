@@ -2,7 +2,10 @@
 
 Run all short scenarios with `make load-check`, or one with
 `LOAD_SCENARIO=ratelimit make load-check` (`overhead`, `ratelimit`, `fingerprint`,
-and `redis-down` are the available names). The harness renders the chart using
+`redis-down` are the available standard names; `replicas` starts three gateway
+containers sharing a Docker DNS alias and checks distributed global/profile GCRA
+limits, peer failover, rejection of a sync POST from k6, and the single-pod path
+after the other gateways stop. The harness renders the chart using
 `ci/values.ci.yaml` and `ci/load/values.load.yaml`, seeds an isolated Redis,
 and runs the rendered gateway and a small OpenResty stub on a private Docker
 network. The gateway's `/etc/resolv.conf` is checked and its Lua DNS lookups

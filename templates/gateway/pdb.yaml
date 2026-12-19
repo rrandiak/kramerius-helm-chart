@@ -1,0 +1,15 @@
+{{- if gt (.Values.gateway.replicas | default 1 | int) 1 }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: gateway-openresty
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "kramerius.labels" . | nindent 4 }}
+    {{- include "kramerius.gateway.matchLabels" . | nindent 4 }}
+spec:
+  minAvailable: {{ (.Values.gateway.podDisruptionBudget | default dict).minAvailable | default 1 }}
+  selector:
+    matchLabels:
+      {{- include "kramerius.gateway.matchLabels" . | nindent 6 }}
+{{- end }}

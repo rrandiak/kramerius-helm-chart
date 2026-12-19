@@ -13,6 +13,8 @@ readonly NETWORK="gateway-load-$SUFFIX"
 readonly REDIS="gateway-load-redis-$SUFFIX"
 readonly STUB="gateway-load-stub-$SUFFIX"
 readonly GATEWAY="gateway-load-nginx-$SUFFIX"
+readonly GATEWAYS=("gateway-load-nginx-$SUFFIX-1" "gateway-load-nginx-$SUFFIX-2" "gateway-load-nginx-$SUFFIX-3")
+readonly SINGLE="gateway-load-nginx-$SUFFIX-single"
 readonly SCENARIO="gateway-load-k6-$SUFFIX"
 readonly OPENRESTY_IMAGE="$(python3 - "$CHART_ROOT/values.yaml" <<'PY'
 import sys, yaml
@@ -29,7 +31,7 @@ PY
 readonly K6_IMAGE="grafana/k6:0.54.0"
 
 cleanup() {
-  "$DOCKER" rm -f "$SCENARIO" "$GATEWAY" "$STUB" "$REDIS" >/dev/null 2>&1 || true
+  "$DOCKER" rm -f "$SCENARIO" "$GATEWAY" "${GATEWAYS[@]}" "$SINGLE" "$STUB" "$REDIS" >/dev/null 2>&1 || true
   "$DOCKER" network rm "$NETWORK" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -37,7 +39,7 @@ trap cleanup EXIT
 scenario_path="${LOAD_SCENARIO:-all}"
 case "$scenario_path" in
   all) scenarios=(overhead ratelimit fingerprint redis-down) ;;
-  overhead|ratelimit|fingerprint|redis-down) scenarios=("$scenario_path") ;;
+  overhead|ratelimit|fingerprint|redis-down|replicas) scenarios=("$scenario_path") ;;
   *) echo "FAIL load scenario: unknown LOAD_SCENARIO=$scenario_path"; exit 2 ;;
 esac
 
@@ -56,11 +58,13 @@ text = open(sys.argv[1]).read().replace('worker_processes auto;', 'worker_proces
 open(sys.argv[2], 'w').write(text)
 PY
 
-"$DOCKER" network create "$NETWORK" >/dev/null
+"$DOCKER" network create --subnet 172.29.0.0/24 "$NETWORK" >/dev/null
 "$DOCKER" run -d --name "$REDIS" --network "$NETWORK" \
   --network-alias gateway-redis.luna-load.svc.cluster.local \
   --cpus=0.50 --memory=128m "$REDIS_IMAGE" redis-server --save '' --appendonly no >/dev/null
-"$DOCKER" exec -i "$REDIS" redis-cli -x SET gw:state <"$CHART_ROOT/ci/load/gw-state.json" >/dev/null
+state_file="$CHART_ROOT/ci/load/gw-state.json"
+if [[ "$scenario_path" == replicas ]]; then state_file="$CHART_ROOT/ci/load/replicas-state.json"; fi
+"$DOCKER" exec -i "$REDIS" redis-cli -x SET gw:state <"$state_file" >/dev/null
 "$DOCKER" exec "$REDIS" redis-cli SET gw:version 1 >/dev/null
 "$DOCKER" run -d --name "$STUB" --network "$NETWORK" \
   --network-alias kramerius-public.luna-load.svc.cluster.local \
@@ -68,13 +72,30 @@ PY
   --cpus=0.50 --memory=128m \
   -v "$CHART_ROOT/ci/load/stub-nginx.conf:/usr/local/openresty/nginx/conf/nginx.conf:ro" \
   "$OPENRESTY_IMAGE" >/dev/null
-"$DOCKER" run -d --name "$GATEWAY" --network "$NETWORK" --network-alias gateway-load \
-  -p "127.0.0.1:$PORT:80" --cpus=1.00 --memory=512m \
-  -v "$WORK_DIR/nginx.conf:/usr/local/openresty/nginx/conf/nginx.conf:ro" \
-  -v "$WORK_DIR/lua:/etc/nginx/lua:ro" -v "$WORK_DIR/errors:/etc/nginx/errors:ro" \
-  "$OPENRESTY_IMAGE" >/dev/null
+if [[ "$scenario_path" == replicas ]]; then
+  for i in 1 2 3; do
+    port=$((PORT + i - 1)); ip="172.29.0.$((i + 10))"
+    "$DOCKER" run -d --name "${GATEWAYS[$((i - 1))]}" --network "$NETWORK" --ip "$ip" \
+      --network-alias gateway-load --network-alias gateway-openresty-peers.luna-load.svc.cluster.local \
+      -e "POD_IP=$ip" -p "127.0.0.1:$port:80" --cpus=0.75 --memory=384m \
+      -v "$WORK_DIR/nginx.conf:/usr/local/openresty/nginx/conf/nginx.conf:ro" \
+      -v "$WORK_DIR/lua:/etc/nginx/lua:ro" -v "$WORK_DIR/errors:/etc/nginx/errors:ro" \
+      "$OPENRESTY_IMAGE" >/dev/null
+  done
+else
+  "$DOCKER" run -d --name "$GATEWAY" --network "$NETWORK" --ip 172.29.0.11 \
+    --network-alias gateway-load --network-alias gateway-openresty-peers.luna-load.svc.cluster.local \
+    -e POD_IP=172.29.0.11 \
+    -p "127.0.0.1:$PORT:80" --cpus=1.00 --memory=512m \
+    -v "$WORK_DIR/nginx.conf:/usr/local/openresty/nginx/conf/nginx.conf:ro" \
+    -v "$WORK_DIR/lua:/etc/nginx/lua:ro" -v "$WORK_DIR/errors:/etc/nginx/errors:ro" \
+    "$OPENRESTY_IMAGE" >/dev/null
+fi
 
-nameserver="$("$DOCKER" exec "$GATEWAY" awk '/^nameserver / {print $2; exit}' /etc/resolv.conf)"
+
+dns_gateway="$GATEWAY"
+if [[ "$scenario_path" == replicas ]]; then dns_gateway="${GATEWAYS[0]}"; fi
+nameserver="$("$DOCKER" exec "$dns_gateway" awk '/^nameserver / {print $2; exit}' /etc/resolv.conf)"
 if [[ -z "$nameserver" ]]; then
   echo "FAIL docker DNS: gateway /etc/resolv.conf has no nameserver"
   exit 1
@@ -92,6 +113,49 @@ if [[ "$ready" -ne 1 ]]; then
   exit 1
 fi
 echo "ok   rendered gateway and aliased stub are ready"
+
+if [[ "$scenario_path" == replicas ]]; then
+  for i in 1 2 3; do
+    port=$((PORT + i - 1))
+    ready=0
+    for _ in $(seq 30); do
+      if curl -fs "http://127.0.0.1:$port/health" >/dev/null 2>&1; then ready=1; break; fi
+      sleep 1
+    done
+    if [[ "$ready" -ne 1 ]]; then echo "FAIL gateway replica $i did not become ready"; exit 1; fi
+  done
+  gateway_urls="http://172.29.0.11,http://172.29.0.12,http://172.29.0.13"
+  run_replica_mode() {
+    local mode="$1" urls="$2"
+    "$DOCKER" run --rm --network "$NETWORK" --cpus=1.00 --memory=384m \
+      -e "MODE=$mode" -e "LOAD_DURATION=$DURATION" -e "GATEWAY_URLS=$urls" \
+      -e STUB_URL=http://kramerius-public.luna-load.svc.cluster.local:8080 \
+      -v "$CHART_ROOT/ci/load:/load:ro" "$K6_IMAGE" run /load/replicas.js
+    echo "ok   replica scenario: $mode"
+  }
+  run_replica_mode global "$gateway_urls"
+  run_replica_mode profile "$gateway_urls"
+  "$DOCKER" stop "${GATEWAYS[2]}" >/dev/null
+  sleep "${PEER_REFRESH_WAIT_SECONDS:-6}"
+  run_replica_mode failover "http://172.29.0.11,http://172.29.0.12"
+  run_replica_mode non-peer "http://172.29.0.11,http://172.29.0.12"
+  "$DOCKER" stop "${GATEWAYS[@]}" >/dev/null
+  "$DOCKER" run -d --name "$SINGLE" --network "$NETWORK" --ip 172.29.0.14 \
+    --network-alias gateway-load --network-alias gateway-openresty-peers.luna-load.svc.cluster.local \
+    -e POD_IP=172.29.0.14 -p "127.0.0.1:$((PORT + 3)):80" --cpus=0.75 --memory=384m \
+    -v "$WORK_DIR/nginx.conf:/usr/local/openresty/nginx/conf/nginx.conf:ro" \
+    -v "$WORK_DIR/lua:/etc/nginx/lua:ro" -v "$WORK_DIR/errors:/etc/nginx/errors:ro" \
+    "$OPENRESTY_IMAGE" >/dev/null
+  ready=0
+  for _ in $(seq 30); do
+    if curl -fs "http://127.0.0.1:$((PORT + 3))/health" >/dev/null 2>&1; then ready=1; break; fi
+    sleep 1
+  done
+  if [[ "$ready" -ne 1 ]]; then echo "FAIL single gateway did not become ready"; exit 1; fi
+  run_replica_mode single "http://172.29.0.14"
+  echo "ok   three-replica GCRA sync and peer security scenario"
+  exit 0
+fi
 
 run_k6() {
   local scenario="$1" group="${2:-}"

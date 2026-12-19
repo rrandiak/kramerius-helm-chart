@@ -15,6 +15,10 @@ networking:
   api:
     host: "k7.example.com"
     tlsSecretName: kramerius-gateway-tls
+    # ingress-nginx source-IP affinity; requires the controller to see real client IPs.
+    clientAffinity:
+      enabled: true
+      hashBy: "$remote_addr"
     annotations:
       cert-manager.io/cluster-issuer: letsencrypt
       nginx.ingress.kubernetes.io/real-ip-header: X-Forwarded-For
@@ -67,7 +71,7 @@ networking:
 
 # ---------------------------------------------------------------------------
 # Edge gateway: OpenResty + Lua (curatorPathPrefix -> curator, else public).
-# Request + download quotas use in-pod lua_shared_dict counters (per replica, in-memory, reset on pod restart).
+# Request + download quotas use per-pod lua_shared_dict counters; GCRA charges sync between replicas.
 # Policy configuration (rules, bans, profiles, peak schedule) is stored in Redis — without Redis the gateway fails open.
 # Ingress main host points at Service "gateway-openresty".
 # ---------------------------------------------------------------------------
@@ -159,8 +163,17 @@ gateway:
   # The former rateLimits / downloadLimits / rateLimitWhitelist keys were never
   # read by anything; setting them now fails the render instead of silently
   # doing nothing.
-  # OpenResty replica count; keep at 1 (shared lua_shared_dict counters).
+  # OpenResty replicas; GCRA charge sync keeps limits shared within one sync interval.
   replicas: 1
+  # GCRA peer sync timing and queue/batch caps.
+  peerSync:
+    syncIntervalSeconds: 2
+    peerRefreshSeconds: 5
+    maxBatchKeys: 5000
+    maxPendingKeys: 20000
+  # Voluntary gateway disruption budget, enabled only for multiple replicas.
+  podDisruptionBudget:
+    minAvailable: 1
   # Optional informational line in 429 bodies (chart templates may reference error429Info).
   error429Info: ""
   error429IncludeLimits: true

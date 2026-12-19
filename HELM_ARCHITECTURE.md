@@ -188,7 +188,7 @@ Current chart capabilities at a glance:
 | App replica validation | ✅ Implemented | StatefulSet checks prevent invalid replica counts. |
 | Observability stack | ✅ Implemented | Vector, ClickHouse, MongoDB, HyperDX, optional OTEL Collector. |
 | Worker affinity controls | ✅ Implemented | Per-group `affinity.type` support. |
-| Gateway runtime controls | ⚠️ Partially implemented | Redis + management client + caching rules exist; some advanced dynamic management remains optional. |
+| Gateway runtime controls | ✅ Implemented | Redis management, caching, and bounded GCRA peer sync for multiple gateway replicas. |
 | Solr advanced tuning | ⚠️ Partially implemented | Core endpoints and client config are first-class; additional tuning remains environment-specific. |
 
 ---

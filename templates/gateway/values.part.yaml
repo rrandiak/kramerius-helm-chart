@@ -8,12 +8,24 @@
 # They are managed at runtime via the management client / API and stored in Redis.
 
 gateway:
-  # Single replica — rate/download counters live in per-process Lua shared dicts.
-  # Increasing replicas would cause counters to diverge across pods; keep at 1.
+  # Gateway replicas. GCRA charges sync between replicas; the shared dict remains local.
   replicas: 1
   # Seconds before a pod on an unreachable or not-ready node is evicted, so
   # the Deployment can replace it on a healthy node without waiting 5 minutes.
   nodeFailureTolerationSeconds: 30
+  # Peer-to-peer GCRA charge sync. A single replica discovers no peers and sends nothing.
+  peerSync:
+    # Seconds between charge pushes (unsent charges can be lost on worker exit).
+    syncIntervalSeconds: 2
+    # Seconds between headless Service DNS refreshes.
+    peerRefreshSeconds: 5
+    # Maximum charge keys in one HTTP request.
+    maxBatchKeys: 5000
+    # Maximum queued keys per peer; oldest entries are discarded beyond this cap.
+    maxPendingKeys: 20000
+  # PDB minAvailable; rendered only when replicas > 1.
+  podDisruptionBudget:
+    minAvailable: 1
 
   image:
     repository: openresty/openresty
@@ -34,7 +46,7 @@ gateway:
     - 192.168.0.0/16
 
   # Lua shared dict sizes — in-process memory for hot rate/download counters.
-  # Counters reset on pod restart; limit configuration and bans persist in Redis.
+  # Counters reset on pod restart; peer sync bounds, but cannot eliminate, lost charges.
   luaSharedDict:
     rateMisc: 1m        # auxiliary flags and temporary scratch space
     rateLimit: 32m      # per-client request-rate counters

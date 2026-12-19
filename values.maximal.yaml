@@ -57,6 +57,7 @@ networking:
       cert-manager.io/cluster-issuer: letsencrypt
 
 gateway:
+  replicas: 2
   image:
     repository: openresty/openresty
     tag: "1.27.1.2-3-alpine"

@@ -1,8 +1,38 @@
 # Gateway
 
+## Multiple replicas and GCRA peer sync
+
+Gateway replicas can be increased above one. Each pod keeps request-rate and download GCRA state in
+its own shared dictionaries; workers send allowed charges to peer pods every `syncIntervalSeconds`.
+The peers Service is headless and exposes only the internal sync port. Header fingerprints, profile
+matching and allowlist decisions are evaluated locally from the Redis snapshot; only charges are
+replicated. A single replica discovers no peers and sends no sync requests.
+
+| Value | Default | Description |
+|---|---:|---|
+| `gateway.replicas` | `1` | Gateway pod count. Multiple pods require the gateway pod not to use an RWO volume. |
+| `gateway.peerSync.syncIntervalSeconds` | `2` | Charge push interval. |
+| `gateway.peerSync.peerRefreshSeconds` | `5` | Headless Service DNS refresh interval. |
+| `gateway.peerSync.maxBatchKeys` | `5000` | Maximum keys in each sync request. |
+| `gateway.peerSync.maxPendingKeys` | `20000` | Per-peer pending key cap; oldest charges are dropped beyond it. |
+| `gateway.nodeFailureTolerationSeconds` | `30` | Delay before replacement after an unreachable node. |
+| `gateway.podDisruptionBudget.minAvailable` | `1` | Minimum available pods during voluntary disruption; applies only above one replica. |
+
+The public `/_gw/healthz` on port 80 remains the kubelet probe. Port 8081 has a separate sync
+server and health endpoint and is not published by the public Service. Sync has bounded but
+non-zero error: clients spread across replicas can exceed a limit by up to one sync interval;
+unsent worker charges can be lost on exit; retry after a lost response may double-charge; and
+merging after an idle period can be marginally stricter.
+
+Ingress-nginx source-IP affinity defaults to enabled with `$remote_addr`. The controller must see
+real client IPs; verify its Service uses `externalTrafficPolicy: Local` or equivalent proxy protocol
+handling and compare client addresses at the controller with gateway access logs. Gateway API has no
+standard source-IP hash policy; configure an implementation-specific policy if needed. Peer sync
+preserves rate-limit correctness without affinity, subject to the sync interval bound above.
+
 The gateway is the single entry point for all Kramerius HTTP traffic. It runs **OpenResty** (nginx + LuaJIT) and is responsible for request routing, access control enforcement (rate limits, download quotas), client identity resolution, and ban management.
 
-The gateway runs as a **single replica**. Rate and download counters live in per-process Lua shared dicts (in-memory). **Redis** provides persistence for runtime configuration — limit rules, peak hours, and ban records — written there by the management client and picked up by the gateway automatically.
+The gateway defaults to one replica. Rate and download counters live in per-process Lua shared dicts (in-memory), with allowed GCRA charges synced between replicas when scaled out. **Redis** provides persistence for runtime configuration — limit rules, peak hours, and ban records — written there by the management client and picked up by the gateway automatically.
 
 **Nothing about access control rules is configured through Helm values.** Rules (endpoint groups, user definitions, limits, peak hours, bans) are created and managed exclusively at runtime via the management client and API.
 
@@ -17,7 +47,7 @@ With `observability.enabled=true`, the gateway writes JSON access lines to a sha
 ```mermaid
 flowchart TD
   ING[Ingress / Gateway API] --> GW[OpenResty Gateway Pod
-single replica]
+replicas from gateway.replicas]
   NGX[ConfigMap: gateway-openresty-nginx] --> GW
   LUA[ConfigMap: gateway-openresty-lua] --> GW
   ERR[ConfigMap: gateway-openresty-errors] --> GW
@@ -34,7 +64,7 @@ dashboard + Slack] --> GW
 
 | Resource | Name | Notes |
 |---|---|---|
-| Deployment | `gateway-openresty` | Single replica |
+| Deployment | `gateway-openresty` | `gateway.replicas` (default 1) |
 | Service | `gateway-openresty` | ClusterIP, port 80 |
 | ConfigMap | `gateway-openresty-nginx` | Full `nginx.conf` including shared dict declarations |
 | ConfigMap | `gateway-openresty-lua` | All Lua scripts: routing, identity resolution, rule evaluation, ban logic |
@@ -53,7 +83,7 @@ dashboard + Slack] --> GW
 |---|---|---|---|
 | `/data` | `gateway-redis-data` PVC | ReadWriteOnce | Redis RDB snapshot |
 
-Redis is the persistent store for all runtime gateway state. The gateway polls `gw:version` (a cheap INCR counter) every `pollIntervalSeconds` seconds and only fetches the full `gw:state` JSON blob when the version changes — no restart required. Rate and download counters and the user lookup cache are kept in Lua shared dicts (in-memory) and reset on pod restart — this is acceptable for a single-replica deployment.
+Redis is the persistent store for all runtime gateway configuration. The gateway polls `gw:version` (a cheap INCR counter) every `pollIntervalSeconds` seconds and only fetches the full `gw:state` JSON blob when the version changes — no restart required. Rate and download counters are kept in Lua shared dicts (in-memory), reset on pod restart, and synchronized as GCRA charges between replicas within the configured interval. The user lookup cache remains pod-local.
 
 ## Configuration
 
