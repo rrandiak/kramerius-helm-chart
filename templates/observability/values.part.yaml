@@ -74,6 +74,11 @@ observability:
     #
     # Used as the fallback for any signal not named under `retention` below.
     retentionDays: 90
+    # After this window ClickHouse resets remote_addr, rl_client and
+    # http_x_forwarded_for to their defaults. 0 disables anonymization; values
+    # below 1 day are rejected because detectors read a 6-hour window.
+    # The legal basis and duration are the operator's decision.
+    anonymizeAfterDays: 0
 
     # Per-signal retention in days. One number is wrong in both directions once
     # logs and metrics are collected: 90 days of DEBUG logs is expensive, and 90

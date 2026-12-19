@@ -24,6 +24,13 @@ rm -rf "$SQL_DIR"
 python3 "$CHART_ROOT/ci/manifests.py" extract "$RENDER_DIR/maximal-ingress.yaml" "$SQL_DIR" \
   'clickhouse-maintenance.sh' '*.sql'
 readonly SCRIPT_DIR="$SQL_DIR/clickhouse-maintenance"
+readonly ANON_RENDER="$SQL_DIR/anonymize-on.yaml"
+helm template kramerius "$CHART_ROOT" -f "$CHART_ROOT/values.maximal.yaml" \
+  -f "$CHART_ROOT/ci/values.ci.yaml" --set observability.clickhouse.anonymizeAfterDays=90 >"$ANON_RENDER"
+python3 "$CHART_ROOT/ci/manifests.py" extract "$ANON_RENDER" "$SQL_DIR/anonymize-on" \
+  'clickhouse-maintenance.sh' '*.sql'
+grep -q 'name: ANONYMIZE_AFTER_DAYS' "$ANON_RENDER"
+grep -q 'value: "90"' "$ANON_RENDER"
 
 cleanup() { "$DOCKER" rm -f "$CONTAINER" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
@@ -43,10 +50,12 @@ as_mcp() {
 }
 
 run_maintenance() {
+  local anonymize_days="${1:-0}"
   "$DOCKER" exec \
     -e CH_HOST=localhost -e CLICKHOUSE_USER=admin -e CLICKHOUSE_PASSWORD="$ADMIN_PASSWORD" \
     -e RETENTION_ACCESS_LOGS=90 -e RETENTION_TRACES=14 -e RETENTION_LOGS=30 \
     -e RETENTION_METRICS=400 -e RETENTION_BLACKBOX=90 -e TABLE_WAIT_SECONDS=1 -e MCP_PASSWORD="$MCP_PASSWORD" \
+    -e ANONYMIZE_AFTER_DAYS="$anonymize_days" \
     "$CONTAINER" sh /sql/clickhouse-maintenance.sh
 }
 
@@ -70,17 +79,52 @@ expect() {
 expect "maintenance succeeds on a pre-1.4.0 install" 0 \
   "$(run_maintenance >"$SQL_DIR/run1.log" 2>&1; echo $?)"
 expect "maintenance is idempotent" 0 "$(run_maintenance >"$SQL_DIR/run2.log" 2>&1; echo $?)"
+expect "anonymization maintenance sets column TTLs at the 90-day retention" 0 \
+  "$(run_maintenance 90 >"$SQL_DIR/anonymize-on.log" 2>&1; echo $?)"
+ttl_columns() {
+  local output="$1"
+  as_admin --query "SHOW CREATE TABLE default.nginx_access_logs" >"$SQL_DIR/$output"
+  python3 - "$SQL_DIR/$output" <<'PY'
+import pathlib, sys
+ddl = pathlib.Path(sys.argv[1]).read_text().replace(r'\n', '\n').replace(r'\`', '`')
+columns = ('remote_addr', 'rl_client', 'http_x_forwarded_for')
+print(sum(any(line.lstrip().startswith(f'`{name}` ') and ' TTL ' in line for line in ddl.splitlines()) for name in columns))
+PY
+}
+expect "all three address columns have TTLs" 3 \
+  "$(ttl_columns show-create-on.sql)"
+alter_count() {
+  as_admin --query "SYSTEM FLUSH LOGS" >/dev/null
+  as_admin --query "SELECT count() FROM system.query_log
+    WHERE type = 'QueryFinish'
+      AND startsWith(query, 'ALTER TABLE default.nginx_access_logs MODIFY COLUMN')"
+}
+before=$(alter_count)
+expect "repeating 90-day anonymization succeeds" 0 \
+  "$(run_maintenance 90 >"$SQL_DIR/anonymize-on-repeat.log" 2>&1; echo $?)"
+after=$(alter_count)
+expect "unchanged 90-day anonymization issues no access-log ALTER" "$before" "$after"
+expect "anonymization maintenance removes column TTLs when disabled" 0 \
+  "$(run_maintenance 0 >"$SQL_DIR/anonymize-off.log" 2>&1; echo $?)"
+expect "address column TTLs are gone after disable" 0 \
+  "$(ttl_columns show-create-off.sql)"
+before=$(alter_count)
+expect "repeating disabled anonymization succeeds" 0 \
+  "$(run_maintenance 0 >"$SQL_DIR/anonymize-off-repeat.log" 2>&1; echo $?)"
+after=$(alter_count)
+expect "repeating disabled anonymization issues no access-log ALTER" "$before" "$after"
 
 expect "upgrade adds rl_client (1.3.3) to an old access-log table" 1 \
   "$(as_admin --query "SELECT count() FROM system.columns
     WHERE table = 'nginx_access_logs' AND name = 'rl_client'")"
 
-expect "upgrade adds the client fingerprint columns (1.4.0) to an old access-log table" 16 \
+expect "upgrade adds the client fingerprint columns (1.4.0) to an old access-log table" 19 \
   "$(as_admin --query "SELECT count() FROM system.columns
     WHERE table = 'nginx_access_logs' AND name IN ('request_length', 'http_accept',
       'http_accept_language', 'http_accept_encoding', 'http_sec_ch_ua', 'http_sec_ch_ua_mobile',
       'http_sec_ch_ua_platform', 'http_sec_fetch_site', 'http_sec_fetch_mode', 'http_sec_fetch_dest',
-      'http_x_forwarded_for', 'has_cookie', 'header_names', 'hdr_fp', 'extra_headers', 'rl_client')")"
+      'http_x_forwarded_for', 'has_cookie', 'header_names', 'hdr_fp', 'extra_headers', 'rl_client',
+      'remote_net', 'ua_class', 'client_app')")"
 
 # Rows as the Vector sink sends them (JSONEachRow): one fingerprint from three
 # addresses, the extra headers as a JSON object.
@@ -89,6 +133,18 @@ as_admin --query "INSERT INTO default.nginx_access_logs FORMAT JSONEachRow" <<'J
 {"timestamp":"2026-12-19 10:01:00.000","remote_addr":"192.0.2.2","request_method":"GET","request_uri":"/a","path":"/a","status":429,"body_bytes_sent":1,"response_time_ms":1,"http_referer":"","http_user_agent":"ua2","has_cookie":false,"hdr_fp":"fp-bot","extra_headers":{}}
 {"timestamp":"2026-12-19 10:02:00.000","remote_addr":"192.0.2.3","request_method":"GET","request_uri":"/a","path":"/a","status":200,"body_bytes_sent":1,"response_time_ms":1,"http_referer":"","http_user_agent":"ua3","has_cookie":true,"hdr_fp":"fp-bot","extra_headers":{}}
 JSON
+as_admin --query "INSERT INTO default.nginx_access_logs (timestamp, remote_addr, request_method, request_uri, path, status, body_bytes_sent, response_time_ms, http_referer, http_user_agent, ua_class, client_app) VALUES
+('2026-12-19 10:03:00','192.0.2.77','GET','/mcp','/mcp',200,1,1,'','ua','ai-crawler','kramerius-agents'),
+('2026-12-19 10:04:00','2001:db8:abcd:1234::1','GET','/llms.txt','/llms.txt',200,1,1,'','ua','ai-crawler',''),
+('2026-12-19 10:05:00','garbage','GET','/bad','/bad',200,1,1,'','ua','other','')"
+expect "remote_net masks IPv4 to /24" "192.0.2.0/24" \
+  "$(as_admin --query "SELECT remote_net FROM default.nginx_access_logs WHERE remote_addr='192.0.2.77'")"
+expect "remote_net masks IPv6 to /48" "2001:db8:abcd::/48" \
+  "$(as_admin --query "SELECT remote_net FROM default.nginx_access_logs WHERE remote_addr='2001:db8:abcd:1234::1'")"
+expect "remote_net handles an unparsable address without error" "" \
+  "$(as_admin --query "SELECT remote_net FROM default.nginx_access_logs WHERE remote_addr='garbage'")"
+expect "v_agent_traffic_1h classifies MCP and agent documents" "2" \
+  "$(as_admin --query "SELECT countIf(surface='mcp') + countIf(surface='agent-docs') FROM default.v_agent_traffic_1h WHERE client_app='kramerius-agents' OR hour=toStartOfHour(toDateTime('2026-12-19 10:04:00'))")"
 expect "extra_headers arrives from JSON as a map" 1 \
   "$(as_admin --query "SELECT extra_headers['dnt'] FROM default.nginx_access_logs
     WHERE remote_addr = '192.0.2.1'")"
@@ -137,5 +193,7 @@ expect "the role keeps its profile after the change" 1 \
 if [[ "$failed" -ne 0 ]]; then
   echo "--- maintenance output (first run):"
   cat "$SQL_DIR/run1.log"
+  echo "--- SHOW CREATE TABLE:"
+  cat "$SQL_DIR/show-create-on.sql"
 fi
 exit "$failed"

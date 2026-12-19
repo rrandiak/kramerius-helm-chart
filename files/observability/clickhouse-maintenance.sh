@@ -14,6 +14,7 @@
 #                                 itself, so they never appear in argv
 #   RETENTION_ACCESS_LOGS, RETENTION_TRACES, RETENTION_LOGS, RETENTION_METRICS, RETENTION_BLACKBOX
 #                                 days; 0 removes the TTL
+#   ANONYMIZE_AFTER_DAYS          0 disables, otherwise clears raw IP columns
 #   WAIT_FOR_TABLES               tables the OTEL collector is configured to
 #                                 create (space-separated); views over them wait
 #   TABLE_WAIT_SECONDS            how long to wait for those tables
@@ -124,6 +125,33 @@ apply_ttl() {
   fi
 }
 
+# Raw address fields are reset to their column defaults after the requested
+# window. Reconcile each column every run so changing the value in either
+# direction updates existing parts as well as future inserts.
+apply_anonymization_ttl() {
+  days=${ANONYMIZE_AFTER_DAYS:-0}
+  definition=$(ch --query "SHOW CREATE TABLE default.nginx_access_logs") || return 1
+  # clickhouse-client escapes newlines and backticks in SHOW CREATE output;
+  # restore them so each decision below is based only on that column's line.
+  definition=$(printf '%s' "$definition" | sed 's/\\n/\n/g; s/\\`/`/g')
+  for column in remote_addr rl_client http_x_forwarded_for; do
+    column_definition=$(printf '%s\n' "$definition" | sed -n "/\`$column\` /p")
+    if [ "$days" -le 0 ]; then
+      case "$column_definition" in
+        *" TTL "*)
+          ch --query "ALTER TABLE default.nginx_access_logs MODIFY COLUMN $column REMOVE TTL" || return 1
+          ;;
+      esac
+    else
+      case "$column_definition" in
+        *" TTL toDateTime(timestamp) + toIntervalDay($days),"*) continue ;;
+      esac
+      ch --query "ALTER TABLE default.nginx_access_logs MODIFY COLUMN $column String TTL toDateTime(timestamp) + INTERVAL $days DAY" || return 1
+    fi
+  done
+  echo "nginx_access_logs: address anonymization TTL reconciled ($days days)."
+}
+
 step() {
   "$@" || { echo "FAILED: $*"; failed=1; }
 }
@@ -141,6 +169,7 @@ step apply_sql views-spanmetrics "$SQL_DIR/views-spanmetrics.sql" default.otel_m
 step apply_sql views-blackbox "$SQL_DIR/views-blackbox.sql" default.blackbox_measurements
 
 step apply_ttl nginx_access_logs                  timestamp "$RETENTION_ACCESS_LOGS"
+step apply_anonymization_ttl
 step apply_ttl otel_traces                        Timestamp "$RETENTION_TRACES"
 step apply_ttl otel_traces_trace_id_ts            Start     "$RETENTION_TRACES"
 step apply_ttl otel_logs                          Timestamp "$RETENTION_LOGS"

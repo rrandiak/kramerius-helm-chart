@@ -307,10 +307,13 @@ sees. Units and sampling caveats belong in them.
 {{- define "kramerius.observability.clickhouseInitSql" -}}
 {{- $root := . -}}
 {{- $accessTtl := include "kramerius.observability.retentionDays" (dict "root" $root "signal" "accessLogs") -}}
+{{- $anon := (((($root.Values.observability | default dict).clickhouse | default dict).anonymizeAfterDays) | default 0) -}}
+{{- if or (lt (float64 $anon) 0.0) (and (gt (float64 $anon) 0.0) (lt (float64 $anon) 1.0)) -}}{{ fail "observability.clickhouse.anonymizeAfterDays must be 0 or at least 1" }}{{- end }}
 CREATE TABLE IF NOT EXISTS default.nginx_access_logs
 (
     timestamp                 DateTime64(3),
     remote_addr               String,
+    remote_net                LowCardinality(String) DEFAULT if(isIPv4String(remote_addr), concat(IPv4NumToString(bitAnd(IPv4StringToNumOrDefault(remote_addr), toUInt32(4294967040))), '/24'), if(isIPv6String(remote_addr), concat(IPv6NumToString(tupleElement(IPv6CIDRToRange(IPv6StringToNumOrDefault(remote_addr), 48), 1)), '/48'), '')),
     is_private_ip             Bool                   DEFAULT false,
     request_method            LowCardinality(String),
     request_uri               String,
@@ -347,7 +350,9 @@ CREATE TABLE IF NOT EXISTS default.nginx_access_logs
     has_cookie                Bool                   DEFAULT false,
     header_names              String                 DEFAULT '',
     hdr_fp                    LowCardinality(String) DEFAULT '',
-    extra_headers             Map(LowCardinality(String), String) DEFAULT map()
+    extra_headers             Map(LowCardinality(String), String) DEFAULT map(),
+    client_app                LowCardinality(String) DEFAULT '',
+    ua_class                  LowCardinality(String) DEFAULT ''
 )
 ENGINE = MergeTree()
 PARTITION BY toDate(timestamp)
@@ -381,6 +386,9 @@ ALTER TABLE default.nginx_access_logs ADD COLUMN IF NOT EXISTS has_cookie       
 ALTER TABLE default.nginx_access_logs ADD COLUMN IF NOT EXISTS header_names              String                 DEFAULT '';
 ALTER TABLE default.nginx_access_logs ADD COLUMN IF NOT EXISTS hdr_fp                    LowCardinality(String) DEFAULT '';
 ALTER TABLE default.nginx_access_logs ADD COLUMN IF NOT EXISTS extra_headers             Map(LowCardinality(String), String) DEFAULT map();
+ALTER TABLE default.nginx_access_logs ADD COLUMN IF NOT EXISTS remote_net                LowCardinality(String) DEFAULT if(isIPv4String(remote_addr), concat(IPv4NumToString(bitAnd(IPv4StringToNumOrDefault(remote_addr), toUInt32(4294967040))), '/24'), if(isIPv6String(remote_addr), concat(IPv6NumToString(tupleElement(IPv6CIDRToRange(IPv6StringToNumOrDefault(remote_addr), 48), 1)), '/48'), ''));
+ALTER TABLE default.nginx_access_logs ADD COLUMN IF NOT EXISTS client_app               LowCardinality(String) DEFAULT '';
+ALTER TABLE default.nginx_access_logs ADD COLUMN IF NOT EXISTS ua_class                 LowCardinality(String) DEFAULT '';
 
 ALTER TABLE default.nginx_access_logs
     COMMENT COLUMN timestamp                 'Request completion time, gateway clock. Always filter on this — the table is partitioned by toDate(timestamp).',
@@ -414,6 +422,10 @@ ALTER TABLE default.nginx_access_logs
     COMMENT COLUMN header_names              'Sorted, comma-joined names of the request headers the client sent, without those the proxies in front add (gateway.accessLog.fingerprintIgnoreHeaders).',
     COMMENT COLUMN hdr_fp                    'Header fingerprint: MD5 of header_names plus the exact Accept, Accept-Language and Accept-Encoding. Stays the same when a botnet rotates IPs and User-Agents; GROUP BY it, then count uniq(remote_addr). Empty before chart 1.4.0 and for requests that never reached the access phase.',
     COMMENT COLUMN extra_headers             'Request headers listed in gateway.accessLog.extraHeaders, by lower-case name: extra_headers[''dnt'']. Headers the request did not send are absent, not empty.';
+ALTER TABLE default.nginx_access_logs
+    COMMENT COLUMN remote_net                'Client network computed by ClickHouse from remote_addr as /24 IPv4 or /48 IPv6. After anonymization, count clients with uniq(remote_net) and hdr_fp, not remote_addr.',
+    COMMENT COLUMN client_app               'Self-declared X-Kramerius-Client-App header; identifies a caller but grants no trust.',
+    COMMENT COLUMN ua_class                 'Coarse class matched from the User-Agent string alone, using first match in files/observability/ua-classes.txt. A forged UA gets the class it claims; compare hdr_fp and Sec-* columns.';
 
 CREATE TABLE IF NOT EXISTS default.blackbox_measurements
 (
@@ -473,6 +485,7 @@ INSERT INTO default.schema_notes (topic, note) VALUES
     ('actor',           'nginx_access_logs.actor is the gateway rate-limit profile, not a logged-in user. There is no per-user identity in this database.'),
     ('retention',       'access logs {{ $accessTtl }}d, traces {{ include "kramerius.observability.retentionDays" (dict "root" $root "signal" "traces") }}d, logs {{ include "kramerius.observability.retentionDays" (dict "root" $root "signal" "logs") }}d, metrics {{ include "kramerius.observability.retentionDays" (dict "root" $root "signal" "metrics") }}d. Queries reaching further back return nothing rather than an error.'),
     ('bots',            'Botnets rotate IPs and User-Agents but not their HTTP library: group nginx_access_logs by hdr_fp (or start from v_header_cohorts_1h) and look for fingerprints with many remote_addr, many organization (ASN) values, no cookie, no Sec-Fetch-* and a narrow set of endpoints. A Chrome User-Agent with an empty http_sec_ch_ua is a forged UA.'),
+    ('anonymization',  'After the configured anonymization window, use uniq(remote_net) and hdr_fp to count clients; remote_addr, rl_client and http_x_forwarded_for are reset to defaults.'),
     ('system-tables',   'system.query_log (14d) and system.parts are readable and useful for checking the cost of your own queries and total disk usage.');
 
 -- ---------------------------------------------------------------------------
@@ -539,6 +552,16 @@ SELECT
 FROM default.nginx_access_logs
 WHERE hdr_fp != ''
 GROUP BY hour, hdr_fp;
+
+CREATE OR REPLACE VIEW default.v_agent_traffic_1h AS
+SELECT toStartOfHour(timestamp) AS hour, ua_class, client_app,
+    multiIf(path = '/mcp', 'mcp', path = '/llms.txt' OR startsWith(path, '/agents/'), 'agent-docs',
+      path IN ('/openapi.json', '/search/api/client/v7.0/openapi.json', '/search/api/client/v7.0/swagger.json'), 'openapi-guess', 'api') AS surface,
+    count() AS requests, uniq(remote_addr) AS ips,
+    countIf(status >= 400) / count() AS error_ratio,
+    quantileTDigest(0.95)(response_time_ms) AS p95_ms
+FROM default.nginx_access_logs
+GROUP BY hour, ua_class, client_app, surface;
 
 CREATE OR REPLACE VIEW default.v_cache_effectiveness AS
 SELECT
@@ -720,6 +743,14 @@ GROUP BY hour, service, logger, exception_type;
 {{- $endpoints = append $endpoints $line -}}
 {{- end -}}
 {{- end -}}
+{{- $uaClasses := list -}}
+{{- range splitList "\n" ($root.Files.Get "files/observability/ua-classes.txt") -}}
+{{- $line := trim . -}}
+{{- if and $line (not (hasPrefix "#" $line)) -}}
+{{- $parts := splitList " " $line -}}
+{{- $uaClasses = append $uaClasses (dict "class" (index $parts 0) "regex" (index $parts 1)) -}}
+{{- end -}}
+{{- end -}}
 {{- if $v.pipeline -}}
 {{- $v.pipeline -}}
 {{- else -}}
@@ -771,6 +802,12 @@ transforms:
       .response_time_ms = to_int(to_float!(parsed.request_time) * 1000.0)
       .http_referer = string(parsed.http_referer) ?? ""
       .http_user_agent = string(parsed.http_user_agent) ?? ""
+      .client_app = string(parsed.client_app) ?? ""
+      _ua = .http_user_agent
+      .ua_class = "other"
+{{- range $rule := $uaClasses }}
+      if .ua_class == "other" && match(_ua, r'(?i){{ $rule.regex }}') { .ua_class = {{ $rule.class | quote }} }
+{{- end }}
       .actor = string(parsed.actor) ?? ""
       .rl_client = string(parsed.rl_client) ?? ""
       .trace_id = string(parsed.trace_id) ?? ""
@@ -786,7 +823,7 @@ transforms:
       .http_sec_fetch_mode = string(parsed.http_sec_fetch_mode) ?? ""
       .http_sec_fetch_dest = string(parsed.http_sec_fetch_dest) ?? ""
       .http_x_forwarded_for = string(parsed.http_x_forwarded_for) ?? ""
-      .has_cookie = (to_int(parsed.has_cookie) ?? 0) == 1
+      .has_cookie = to_bool(parsed.has_cookie) ?? false
       .header_names = string(parsed.header_names) ?? ""
       .hdr_fp = string(parsed.hdr_fp) ?? ""
       # nginx logs an absent header as ""; keep only those the request sent.

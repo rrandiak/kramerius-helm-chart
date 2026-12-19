@@ -61,6 +61,8 @@ spec:
               value: {{ include "kramerius.observability.clickhouseName" . | quote }}
             - name: RETENTION_ACCESS_LOGS
               value: {{ include "kramerius.observability.retentionDays" (dict "root" . "signal" "accessLogs") | quote }}
+            - name: ANONYMIZE_AFTER_DAYS
+              value: {{ ((((.Values.observability | default dict).clickhouse | default dict).anonymizeAfterDays) | default 0 | toString | quote) }}
             - name: RETENTION_TRACES
               value: {{ include "kramerius.observability.retentionDays" (dict "root" . "signal" "traces") | quote }}
             - name: RETENTION_LOGS

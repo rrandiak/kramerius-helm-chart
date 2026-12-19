@@ -10,7 +10,7 @@ RUN_DIR     := $(CHART_ROOT).run
 MAKEFLAGS += --no-print-directory
 
 .PHONY: help run stop logs mutation-check \
-	check lint render-check negative-check rollout-check values-check netpol-check config-check clickhouse-check detection-check gateway-check redis-check lua-check python-check clickhouse-backup-check blackbox-check smoke-check renovate-config-check
+	check lint render-check negative-check rollout-check values-check netpol-check config-check clickhouse-check detection-check gateway-check redis-check lua-check python-check clickhouse-backup-check blackbox-check smoke-check renovate-config-check vector-check
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -29,7 +29,7 @@ logs: ## Follow the local dev stack logs
 
 # ─── Quality gate (CI runs `make check`) ───
 
-check: lint render-check negative-check rollout-check values-check netpol-check config-check clickhouse-check detection-check gateway-check redis-check lua-check python-check clickhouse-backup-check hpa-check ## Run every chart check
+check: lint render-check negative-check rollout-check values-check netpol-check config-check clickhouse-check detection-check gateway-check redis-check lua-check python-check clickhouse-backup-check hpa-check vector-check ## Run every chart check
 
 lint: ## helm lint against every values profile
 	@for profile in minimal standard cdk maximal; do \
@@ -69,6 +69,9 @@ clickhouse-backup-check: render-check ## Exercise full and incremental S3 backup
 
 blackbox-check: ## Poll an overlapping blackbox fixture through Vector into ClickHouse (needs docker/podman)
 	$(CHART_ROOT)ci/blackbox-cases.sh
+
+vector-check: render-check ## Exercise the rendered Vector parser and UA classes (needs docker/podman)
+	$(CHART_ROOT)ci/vector-cases.sh
 
 gateway-check: ## Run the gateway response cache in OpenResty; per-user responses stay per-user (needs docker/podman)
 	$(CHART_ROOT)ci/gateway-cache-cases.sh

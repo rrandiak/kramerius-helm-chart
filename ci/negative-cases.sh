@@ -100,5 +100,8 @@ expect_failure "a credential in the access log" \
 expect_failure "a header name nginx cannot turn into a variable" \
   '"x_bad" is not a header name' \
   "${MINIMAL[@]}" --set 'gateway.accessLog.extraHeaders={x_bad}'
+expect_failure "anonymization cannot clear the detector window" \
+  "observability.clickhouse.anonymizeAfterDays must be 0 or at least 1" \
+  "${MAXIMAL[@]}" --set observability.clickhouse.anonymizeAfterDays=0.5
 
 exit "$failed"

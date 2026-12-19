@@ -1,0 +1,8 @@
+# First match wins. Keep search crawlers ahead of browser-like crawler strings.
+none ^$
+agent-tool kramerius-agents/[0-9]
+ai-crawler GPTBot|OAI-SearchBot|ChatGPT-User|ClaudeBot|Claude-User|Claude-SearchBot|anthropic-ai|PerplexityBot|Perplexity-User|CCBot|Bytespider|Amazonbot|Applebot-Extended|meta-externalagent|cohere-ai|Diffbot|MistralAI-User|DuckAssistBot|YouBot
+search-bot Googlebot|bingbot|YandexBot|Baiduspider|DuckDuckBot|Applebot|SeznamBot|Qwantbot
+headless HeadlessChrome|PhantomJS|puppeteer|playwright
+script python-requests|Python-urllib|aiohttp|httpx|curl|Wget|Go-http-client|Java/|okhttp|axios|node-fetch|undici|libwww-perl|Scrapy|PostmanRuntime
+browser Mozilla/|Chrome/|Safari/|Firefox/|Edg/

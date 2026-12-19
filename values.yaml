@@ -1090,6 +1090,8 @@ observability:
       size: 256Gi
     # Fallback retention for any signal not named under `retention` below.
     retentionDays: 90
+    # 0 keeps raw addresses; otherwise reset address columns after this many days.
+    anonymizeAfterDays: 0
 
     # Per-signal retention in days. One number is wrong in both directions once
     # logs and metrics are collected: 90 days of DEBUG logs is expensive, and 90

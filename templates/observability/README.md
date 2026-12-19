@@ -330,6 +330,8 @@ CREATE TABLE default.nginx_access_logs
     header_names              String                 DEFAULT '',
     hdr_fp                    LowCardinality(String) DEFAULT '',
     extra_headers             Map(LowCardinality(String), String) DEFAULT map()
+    ,client_app               LowCardinality(String) DEFAULT '' -- self-declared
+    ,ua_class                 LowCardinality(String) DEFAULT '' -- files/observability/ua-classes.txt
 )
 ENGINE = MergeTree()
 PARTITION BY toDate(timestamp)
@@ -339,6 +341,22 @@ TTL toDateTime(timestamp) + INTERVAL <retention.accessLogs> DAY;
 
 `rl_client` is the address used for rate limiting: the reader IP from `CDK-TOKEN-PARAMETERS` when the
 request came from a trusted proxy, otherwise `remote_addr` (empty for rows that skip rate limiting).
+
+`remote_net` is computed by ClickHouse from `remote_addr` as an IPv4 `/24` or IPv6 `/48`.
+`ua_class` uses the first case-insensitive match in `files/observability/ua-classes.txt`; it is based
+only on the User-Agent string, so forged values get the class they claim. Compare it with `hdr_fp`
+and the Sec-* fields. `client_app` records the self-declared `X-Kramerius-Client-App` header; it
+identifies callers but grants no trust.
+
+#### Personal data
+
+An IP address and the request fingerprint beside it are personal data. Set
+`observability.clickhouse.anonymizeAfterDays` to a whole number of days (0 disables clearing; the
+minimum enabled value is 1 day). ClickHouse then resets `remote_addr`, `rl_client` and
+`http_x_forwarded_for` to their defaults after that period. `remote_net`, ASN (`organization`),
+country and `hdr_fp` remain for aggregate analysis. After the window, count clients with
+`uniq(remote_net)` and `hdr_fp`, not `remote_addr`. Choosing N is the operator's legal decision;
+the chart does not determine the applicable retention period.
 
 ### Finding botnets
 
@@ -691,6 +709,7 @@ by the next deploy.
 | `v_upstream_balance` | Requests and latency per upstream pod — sticky-balancer hot-spotting |
 | `v_cache_effectiveness` | Cache hit ratio per endpoint |
 | `v_header_cohorts_1h` | Per header fingerprint and hour: distinct IPs, ASNs, User-Agents — botnet cohorts |
+| `v_agent_traffic_1h` | Per hour, UA class, declared client app and surface: requests, distinct IPs, error ratio and p95 latency |
 | `v_slow_traces(from, to)` | Root spans joined back to the complete access log on `trace_id` |
 | `v_span_fanout(from, to)` | Spans and distinct span names per trace — the fan-out / N+1 detector |
 | `v_span_latency_5m` | **Exact, pre-sampling** call counts and latency histogram per service × span × route |
