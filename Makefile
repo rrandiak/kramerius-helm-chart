@@ -3,13 +3,14 @@
 #   make run      (make help lists every target)
 
 CHART_ROOT  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
+DOCKER      ?= docker
 DEV_DIR     := $(CHART_ROOT)dev
 RUN_DIR     := $(CHART_ROOT).run
 
 .DEFAULT_GOAL := help
 MAKEFLAGS += --no-print-directory
 
-.PHONY: help run stop logs mutation-check policy-gateway-check \
+.PHONY: help run stop logs mutation-check policy-gateway-check policy-image policy-release policy-migration-check \
 	check lint render-check negative-check rollout-check values-check netpol-check config-check clickhouse-check detection-check gateway-check redis-check lua-check python-check clickhouse-backup-check blackbox-check smoke-check renovate-config-check vector-check load-check
 
 help: ## Show this help
@@ -29,7 +30,7 @@ logs: ## Follow the local dev stack logs
 
 # ─── Quality gate (CI runs `make check`) ───
 
-check: lint render-check negative-check rollout-check values-check netpol-check config-check clickhouse-check detection-check gateway-check redis-check lua-check python-check clickhouse-backup-check hpa-check vector-check policy-check policy-db-check policy-gateway-check ## Run every chart check
+check: lint render-check negative-check rollout-check values-check netpol-check config-check clickhouse-check detection-check gateway-check redis-check lua-check python-check clickhouse-backup-check hpa-check vector-check policy-check policy-db-check policy-gateway-check policy-migration-check ## Run every chart check
 
 lint: ## helm lint against every values profile
 	@for profile in minimal standard cdk maximal; do \
@@ -106,3 +107,26 @@ policy-db-check: ## Gateway policy Postgres integration checks (needs docker/pod
 
 policy-gateway-check: ## Exercise a published policy snapshot through the gateway (needs docker/podman)
 	$(CHART_ROOT)ci/policy-gateway-cases.sh
+
+policy-image: ## Build the gateway policy image for this chart version
+	@version="$$(sed -n 's/^version: *//p' $(CHART_ROOT)Chart.yaml)"; \
+	revision="$$(git -C $(CHART_ROOT) rev-parse HEAD)"; \
+	$(DOCKER) build --platform linux/amd64 \
+	  --build-arg VERSION="$$version" --build-arg REVISION="$$revision" \
+	  --tag "kramerius-gateway-policy:$$version" \
+	  -f $(CHART_ROOT)files/gateway/policy/Containerfile $(CHART_ROOT)files/gateway/policy
+
+policy-release: ## Build and push policy image to REGISTRY with the chart version
+	@test -n "$(REGISTRY)" || { echo 'FAIL policy-release: set REGISTRY=<host>'; exit 1; }
+	@test -z "$$(git -C $(CHART_ROOT) status --porcelain)" || { echo 'FAIL policy-release: worktree is dirty'; exit 1; }
+	@version="$$(sed -n 's/^version: *//p' $(CHART_ROOT)Chart.yaml)"; \
+	image="$(REGISTRY)/kramerius-gateway-policy:$$version"; \
+	if $(DOCKER) manifest inspect "$$image" >/dev/null 2>&1; then \
+	  echo "FAIL policy-release: $$image already exists"; exit 1; \
+	fi; \
+	$(MAKE) policy-image; \
+	$(DOCKER) tag "kramerius-gateway-policy:$$version" "$$image"; \
+	$(DOCKER) push "$$image"
+
+policy-migration-check: ## Import realistic Redis gw:state and compare the compiled result (needs Docker)
+	$(CHART_ROOT)ci/policy-migration-cases.sh

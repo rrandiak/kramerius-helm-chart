@@ -39,6 +39,7 @@ def actor_for(value: str | None) -> str:
 
 
 @click.group()
+@click.version_option(package_name="gateway-policy")
 @click.option("--database-url", envvar="GWCTL_DATABASE_URL")
 @click.option("--actor", "actor_name")
 @click.pass_context

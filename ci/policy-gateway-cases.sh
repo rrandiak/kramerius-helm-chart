@@ -55,7 +55,7 @@ text = open(path).read().replace("PROFILE_FP", fingerprint)
 open(path, "w").write(text)
 PY
 
-"$DOCKER" build -t "$POLICY_IMAGE" "$CHART_ROOT/files/gateway/policy" >/dev/null
+"$DOCKER" build -f "$CHART_ROOT/files/gateway/policy/Containerfile" -t "$POLICY_IMAGE" "$CHART_ROOT/files/gateway/policy" >/dev/null
 "$DOCKER" network create "$NETWORK" >/dev/null
 "$DOCKER" run -d --name "$PG" --network "$NETWORK" --network-alias gateway-db-rw \
   -e POSTGRES_DB=gateway -e POSTGRES_USER=gateway -e POSTGRES_PASSWORD=ci postgres:16 >/dev/null

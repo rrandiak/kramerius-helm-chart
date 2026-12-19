@@ -18,8 +18,11 @@ def import_state(
     removed: list[dict[str, Any]] | None = None,
 ) -> None:
     cur = conn.cursor()
-    cur.execute("SELECT (SELECT count(*) FROM profiles),(SELECT count(*) FROM rules)")
-    nprofiles, nrules = cur.fetchone()
+    cur.execute(
+        "SELECT (SELECT count(*) FROM profiles) AS profiles,(SELECT count(*) FROM rules) AS rules"
+    )
+    counts = cur.fetchone()
+    nprofiles, nrules = counts["profiles"], counts["rules"]
     if (nprofiles or nrules) and not force:
         raise ValueError("import refuses non-empty profiles/rules; use --force")
     cur.execute("SELECT from_hour,to_hour FROM peak_schedule WHERE id=TRUE")
@@ -74,7 +77,7 @@ def import_state(
             "INSERT INTO bans(target_cidr,reason,source,created_at,created_by,expires_at) VALUES(%s,%s,'operator',%s,%s,%s) RETURNING id",
             (b["target"], b["reason"], b.get("banned_at", now.isoformat()), actor, expiry),
         )
-        imported.append(cur.fetchone()[0])
+        imported.append(cur.fetchone()["id"])
     removed_ids = []
     for b in removed or []:
         revoked = b.get("removed_at") or now.isoformat()
@@ -89,7 +92,7 @@ def import_state(
                 b.get("removed_by", "operator"),
             ),
         )
-        removed_ids.append(cur.fetchone()[0])
+        removed_ids.append(cur.fetchone()["id"])
     audit(
         conn,
         actor,

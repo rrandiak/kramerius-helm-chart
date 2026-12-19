@@ -1,0 +1,14 @@
+{
+  "peak": {"from": 8, "to": 19},
+  "rules": [
+    {"name": "global-api", "endpoints": ["/api/v1/**"], "user_refs": [], "rl_window": 60, "rl_peak": 80, "rl_off": 120, "dl_window": 3600, "dl_peak": 1073741824, "dl_off": 2147483648},
+    {"name": "zebra-reader", "endpoints": ["/api/v1/search"], "user_refs": ["zebra", "alpha"], "rl_window": 30, "rl_peak": 12, "rl_off": 20, "dl_window": 1800, "dl_peak": 536870912, "dl_off": 1073741824}
+  ],
+  "users": [
+    {"name": "zebra", "ip": "10.0.0.0/8", "headers": {"x-reader": "shared"}},
+    {"name": "alpha", "ip": "10.1.0.0/16", "username": "alice"}
+  ],
+  "bans": [
+    {"target": "198.51.100.44/32", "reason": "legacy import fixture", "banned_at": "2025-01-02T03:04:05Z", "expires_at": null}
+  ]
+}

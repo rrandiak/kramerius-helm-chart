@@ -77,9 +77,27 @@ docker run --rm -e GWCTL_DATABASE_URL='postgresql://gateway:<password>@host.dock
 
 `gwctl apply -f policy.yaml`, `gwctl ban add ...`, `gwctl ban list`,
 `gwctl profile move ...`, and `gwctl publish --force` use the same connection.
-The one-time migration from `gw:state` is explicit: run
-`gwctl import --from-redis` before switching the gateway to the policy store;
-the chart never imports policy during upgrade.
+The one-time migration from `gw:state` is explicit and never runs during an
+upgrade. Keep `gateway.policyStore.enabled: false` while you prepare for it.
+Run the wrapper from an operator workstation with `kubectl` and either local
+`gwctl` or Docker available:
+
+```sh
+GATEWAY_DB_PASSWORD='<gateway role password>' \
+  files/gateway/migrate-gw-state.sh kramerius <release> --image \
+  registry.example.com/kramerius-gateway-policy:1.4.0
+```
+
+It port-forwards the `gateway-db-rw` and `gateway-redis` Services in that
+namespace, asks before
+importing, then prints a normalized legacy/compiled comparison and profile
+order on both sides. Review the order and rule fields before changing values.
+Use `--yes` only for an explicitly reviewed scripted run; `--direct` skips
+port-forwarding when both service URLs are already reachable. The wrapper
+leaves `gw:state` untouched. After a successful review, set
+`gateway.policyStore.enabled: true` and upgrade. To roll back, set it to
+`false` and restore the old management client setting; the legacy Redis state
+remains available.
 
 ### Slack route
 

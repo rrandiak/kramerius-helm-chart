@@ -59,6 +59,30 @@ jobs:
     - name: Smoke install in kind
       run: make smoke-check
 
+  policy-image:
+    needs: check
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout repo
+      uses: actions/checkout@v4
+
+    - name: Build policy image
+      run: make policy-image
+
+    - name: Verify gwctl in the image
+      run: |
+        version="$(sed -n 's/^version: *//p' Chart.yaml)"
+        image="kramerius-gateway-policy:${version}"
+        docker run --rm "$image" --version
+        cat > /tmp/policy.yaml <<'YAML'
+        peak: {from: 9, to: 17}
+        profiles: []
+        rules: []
+        allowlist: []
+        YAML
+        docker run --rm -v /tmp/policy.yaml:/policy.yaml:ro "$image" validate -f /policy.yaml
+
   package:
     needs: [check, smoke]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
