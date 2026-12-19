@@ -11,4 +11,8 @@ metadata:
 data:
   vector.yaml: |
     {{- include "kramerius.observability.vectorPipeline" . | nindent 4 }}
+  vector-no-geoip.yaml: |
+    {{- include "kramerius.observability.vectorPipeline" (dict "root" . "geoipAvailable" false) | nindent 4 }}
+  download-geoip.sh: |
+{{ .Files.Get "files/observability/download-geoip.sh" | indent 4 }}
 {{- end }}

@@ -51,7 +51,6 @@ The gateway propagates a `traceparent` built from `$request_id`, so
 | Deployment | `mcp-clickhouse` | Optional read-only MCP server over ClickHouse |
 | ConfigMap | `vector-config` | VRL transform pipeline |
 | ConfigMap | `otel-collector-config` | Collector pipeline (generated or custom) |
-| ConfigMap | `geoip-scripts` | `download-geoip.sh` used by init Job and updater CronJob |
 | Service | `clickhouse` | ClusterIP HTTP (8123) and native (9000) ports |
 | Service | `hyperdx` | ClusterIP port 8080 |
 | Service | `otel-collector` | ClusterIP OTLP gRPC (4317), when collector enabled |
@@ -63,8 +62,6 @@ The gateway propagates a `traceparent` built from `$request_id`, so
 | Job (hook) | `clickhouse-maintenance` | Every install and upgrade, idempotent: schema, column comments, curated views, `mcp_reader` role and `mcp` user, per-signal retention. See [ClickHouse maintenance job](#clickhouse-maintenance-job) |
 | CronJob (optional) | `clickhouse-backup` | ClickHouse-native scheduled backups to S3-compatible storage |
 | ConfigMap | `clickhouse-maintenance` | The SQL files and `clickhouse-maintenance.sh` the Job runs |
-| Job | `geoip-init` | Hook (post-install only): downloads both MMDB files on first deploy |
-| CronJob | `geoip-updater` | Monthly refresh of MMDB files (default: 5th at 04:00) |
 | CronJob | `detection` | Evaluates enabled SQL detectors on the configured schedule |
 | ConfigMap | `detection` | Runner and SQL files for enabled detectors |
 | CronJob | `detection` | Evaluates enabled SQL detectors on the configured schedule |
@@ -77,7 +74,7 @@ The gateway propagates a `traceparent` built from `$request_id`, so
 | Mount path in pod | Volume source | Access mode | Purpose |
 |---|---|---|---|
 | `/var/lib/clickhouse` | PVC `clickhouse-data` | ReadWriteOnce | ClickHouse table data and WAL |
-| `/var/lib/vector-geoip` (read-only, gateway pod) | PVC `vector-data` | ReadWriteOnce | GeoIP MMDB files (`geoip.mmdb`, `asn.mmdb`), written by the GeoIP Job and CronJob |
+| `/var/lib/vector-geoip` (read-only to Vector, gateway pod) | per-pod `emptyDir` | — | MMDB files downloaded by the gateway init container; an unavailable DB-IP download leaves it empty |
 | `/var/lib/vector` (gateway pod) | `emptyDir` | — | Vector file checkpoints, private to each pod; the sink buffer is in memory |
 
 These workloads are now templated behind `observability.enabled`. For production,
@@ -230,15 +227,19 @@ Lowering a retention deletes the data now outside it on the next deploy.
 
 GeoIP enrichment is always active when `observability.enabled=true`. Two
 [DB-IP free](https://db-ip.com/db/lite/ip-to-city) databases are downloaded
-automatically at deploy time and refreshed on the 5th of every month:
+automatically each time a gateway pod starts:
 
 | File | Source database | Fields populated |
 |---|---|---|
 | `/var/lib/vector-geoip/geoip.mmdb` | DB-IP City Lite | `continent_code`, `country_code`, `city_name` |
 | `/var/lib/vector-geoip/asn.mmdb` | DB-IP ASN Lite | `organization` |
 
-The `geoip-init` hook Job downloads both files on first install. The `geoip-updater` CronJob overwrites
-them monthly. Private IPs skip the lookup entirely.
+DB-IP publishes new databases monthly. Running pods keep the databases they downloaded at startup;
+the next gateway pod start downloads the then-current month. If a download fails, the init
+container logs the failure and the gateway still starts, with empty GeoIP fields. If either MMDB is
+missing, Vector uses the rendered fallback pipeline, which omits the unavailable table lookups.
+Private IPs skip the lookup entirely. Vector's access-log buffer is in memory and its file checkpoints live in a
+per-pod `emptyDir`; there is no shared `vector-data` PVC.
 
 The `nginx_access_logs` ClickHouse table schema:
 
@@ -953,8 +954,9 @@ where nothing picks them up.
 - **ELK is removed** from this Helm chart; do not set `elk` values (the key no longer exists in `values.yaml`).
 - Gateway nginx access logs are written to a shared in-memory volume (`/var/log/nginx/access.log`) and read by the Vector sidecar — they do **not** go to stdout.
 - HyperDX is a self-hosted observability UI; authentication integration with Keycloak is optional and deployment-specific.
-- To adjust the GeoIP refresh schedule set `observability.vector.geoip.updater.schedule` (cron expression, default `"0 4 5 * *"`).
-- After a monthly MMDB refresh the new data only takes effect on the next pod restart (Vector caches MMDB files in memory at startup).
+- GeoIP freshness is determined at gateway pod start. DB-IP publishes monthly, so an already-running pod can use the previous month's files until it restarts.
+- On upgrade Helm removes the old `vector-data` PVC because it is no longer rendered. This is expected: that claim held only the GeoIP MMDB files, which are downloaded again into each pod's `emptyDir`.
+- `gateway.replicas` can now use a surge pod on another node without the former GeoIP RWO claim. Liveness/readiness use the fixed-response `/_gw/healthz` endpoint, which does not depend on `gateway.trustedProxyCidrs`.
 - ClickHouse state is applied by the `clickhouse-maintenance` hook Job, re-created on every deploy. A plain Job is never re-run and cannot be patched, so changed DDL never reached an existing cluster without renaming it. Upgrading from a chart that had `clickhouse-init-<hash>` / `clickhouse-ttl-<hash>` Jobs: Helm removes them on upgrade, and ArgoCD does with pruning enabled; otherwise delete them.
 - Adding columns on an existing install is handled by `ALTER TABLE … ADD COLUMN IF NOT EXISTS` in `init.sql`. Rows written before the upgrade keep the column defaults (`trace_id = ''`, `upstream_status = 0`) and stay queryable.
 - `files/observability/Access Logs Dashboard.json` is a HyperDX export for manual import. No template references it.

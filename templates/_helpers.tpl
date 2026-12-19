@@ -289,12 +289,16 @@ Replicas are omitted so scaling does not force a rolling restart.
 {{- $_ := set $files $path ($.Files.Get $path) -}}
 {{- end -}}
 {{- $vector := "" -}}
+{{- $vectorNoGeoip := "" -}}
 {{- $credentials := "" -}}
+{{- $geoipScript := "" -}}
 {{- if eq (include "kramerius.observability.enabled" .) "true" -}}
 {{- $vector = include "kramerius.observability.vectorPipeline" . -}}
+{{- $vectorNoGeoip = include "kramerius.observability.vectorPipeline" (dict "root" . "geoipAvailable" false) -}}
 {{- $credentials = include "kramerius.checksum.clickhouseCredentials" . -}}
+{{- $geoipScript = .Files.Get "files/observability/download-geoip.sh" -}}
 {{- end -}}
-{{- mustToJson (dict "gateway" .Values.gateway "namespace" .Values.namespace "agents" (include "kramerius.agents.renderChecksum" .) "files" $files "vector" $vector "clickhouseCredentials" $credentials) | sha256sum -}}
+{{- mustToJson (dict "gateway" .Values.gateway "namespace" .Values.namespace "agents" (include "kramerius.agents.renderChecksum" .) "files" $files "vector" $vector "vectorNoGeoip" $vectorNoGeoip "geoipScript" $geoipScript "clickhouseCredentials" $credentials) | sha256sum -}}
 {{- end }}
 
 {{- define "kramerius.checksum.gatewayRedisPod" -}}

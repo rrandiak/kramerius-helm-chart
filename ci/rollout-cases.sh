@@ -94,4 +94,21 @@ expect_rollout "a terms-of-service URL rolls the gateway" \
 expect_rollout "a terms-of-service URL rolls kramerius-agents, which links to it too" \
   agents rolls "gateway.termsOfServiceUrl=https://example.org/other-terms"
 
+geoip_script="$CHART_ROOT/files/observability/download-geoip.sh"
+geoip_backup="$(mktemp)"
+cp "$geoip_script" "$geoip_backup"
+trap 'cp "$geoip_backup" "$geoip_script"; rm -f "$geoip_backup"' EXIT
+before_geoip="$(checksum gateway-openresty)"
+printf '\n# rollout check mutation\n' >>"$geoip_script"
+after_geoip="$(checksum gateway-openresty)"
+cp "$geoip_backup" "$geoip_script"
+rm -f "$geoip_backup"
+trap - EXIT
+if [[ -n "$before_geoip" && "$before_geoip" != "$after_geoip" ]]; then
+  echo "ok   GeoIP download config changes roll the gateway"
+else
+  echo "FAIL GeoIP download config changes roll the gateway: checksum did not change"
+  failed=1
+fi
+
 exit "$failed"

@@ -10,7 +10,7 @@ The **management client** is a Bottle app (module `management.py`) deployed alon
 
 ### Access logs (ClickStack)
 
-The gateway writes **JSON access logs to stdout** (`json_log` in `nginx.conf`). They are picked up by your cluster **ClickStack** pipeline (for example Vector → ClickHouse, with HyperDX or another UI for queries). This chart does **not** deploy Elasticsearch, Kibana, or Filebeat.
+With `observability.enabled=true`, the gateway writes JSON access lines to a shared in-memory file and its Vector sidecar sends them to ClickHouse. With observability disabled, nginx writes JSON access logs to stdout for an external collector. This chart does **not** deploy Elasticsearch, Kibana, or Filebeat.
 
 ## Position in the Stack
 
@@ -421,11 +421,24 @@ Memory is dominated by Lua shared dict allocations (`rateLimit` 32 MB + `downloa
 
 ## Notes
 
+### Health probes and node failure
+
+The Deployment probes `GET /_gw/healthz`, which returns a fixed response immediately without
+consulting Redis or an upstream. It bypasses access-phase Lua and access logging, and is not
+restricted by `gateway.trustedProxyCidrs`.
+Liveness allows 60 seconds of consecutive failures before restarting the container.
+
+| Value | Default | Meaning |
+|---|---:|---|
+| `gateway.nodeFailureTolerationSeconds` | `30` | Delay before Kubernetes evicts a gateway pod on an unreachable or not-ready node for replacement |
+
 - The gateway does **not** perform TLS — TLS is terminated at the Ingress or Gateway API controller.
 - The pod restarts on `helm upgrade` when gateway values, the files under `files/gateway/` it mounts (`nginx.conf`, Lua, error pages, `endpoints.txt`) or the Vector pipeline change.
-- Rollouts are zero-downtime: RollingUpdate with `maxSurge: 1, maxUnavailable: 0`, a TCP readiness probe, a 5 s `preStop` delay, and graceful nginx shutdown (`QUIT`), so in-flight requests finish. Vector keeps no shared state: its checkpoints are on a per-pod `emptyDir`, its sink buffer is in memory, and the `vector-data` PVC (GeoIP files only) is mounted read-only. Old and new pods can therefore overlap safely.
+- Rollouts use RollingUpdate with `maxSurge: 1, maxUnavailable: 0`, HTTP readiness and liveness probes on `/_gw/healthz`, a 5 s `preStop` delay, and graceful nginx shutdown (`QUIT`), so in-flight requests finish.
+- With observability enabled, a gateway init container downloads the DB-IP GeoIP and ASN MMDBs into a per-pod `emptyDir`. Downloads are attempted at each pod start; failure does not block the gateway and GeoIP fields remain empty. If a database is absent, Vector starts with a rendered fallback pipeline that omits its table lookups. DB-IP publishes monthly. The former `vector-data` PVC is deleted on upgrade; it held only these MMDBs, which are downloaded again. Vector checkpoints are per-pod and its sink buffer is in memory.
+- `gateway.nodeFailureTolerationSeconds` controls how long a pod remains bound to an unreachable or not-ready node before Kubernetes evicts it for replacement (default `30`).
 - Vector is restarted inside its container when it exits, so a Vector failure never makes the gateway pod NotReady. Look for `vector exited with code` in the `vector` container log; the container restart count stays 0.
-- Charts up to 1.3.3 kept a disk buffer on the shared PVC; two overlapping pods corrupted it (Vector panics with `skipping more than 2^64 events`). On those versions restart the gateway by scaling to 0 and back to 1, never with `kubectl rollout restart`. Recovery: scale to 0, delete `buffer/` on the PVC, scale to 1. After upgrading to 1.3.4 the leftover `buffer/` and `nginx_access/` directories on the PVC are unused and can be deleted.
+- Charts up to 1.3.3 kept a disk buffer on the shared PVC; two overlapping pods corrupted it (Vector panics with `skipping more than 2^64 events`). On those versions restart the gateway by scaling to 0 and back to 1, never with `kubectl rollout restart`. Recovery: scale to 0, delete `buffer/` on the PVC, scale to 1. After upgrading to 1.3.4 the leftover `buffer/` and `nginx_access/` directories became unused; the 1.4.0 upgrade removes that PVC after re-downloading its only remaining data, the GeoIP MMDBs.
 - Rate and download counters reset on pod restart (in-memory Lua shared dicts). Limit configurations and bans survive restarts via Redis AOF persistence (`appendfsync everysec`: at most about a second of changes lost on an unclean stop).
 - All access control rules are managed via the management client and API — never through `helm upgrade`. Adding, changing, or removing a rule does not require a redeployment.
 - The `curatorPathPrefix` must match the path prefix known to the Kramerius Curator application. Changing it requires redeployment of both gateway and curator.

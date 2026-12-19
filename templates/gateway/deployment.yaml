@@ -1,4 +1,5 @@
 {{- include "kramerius.gateway.rejectRemovedValues" . }}
+{{- include "kramerius.observability.rejectRemovedGeoipValues" . }}
 {{- $observabilityEnabled := eq (include "kramerius.observability.enabled" .) "true" }}
 {{- $v := ((.Values.observability | default dict).vector | default dict) }}
 apiVersion: apps/v1
@@ -28,14 +29,44 @@ spec:
       annotations:
         checksum/gateway-openresty: {{ include "kramerius.checksum.gatewayOpenrestyPod" . | quote }}
     spec:
+      tolerations:
+        - key: node.kubernetes.io/unreachable
+          operator: Exists
+          effect: NoExecute
+          tolerationSeconds: {{ .Values.gateway.nodeFailureTolerationSeconds | default 30 }}
+        - key: node.kubernetes.io/not-ready
+          operator: Exists
+          effect: NoExecute
+          tolerationSeconds: {{ .Values.gateway.nodeFailureTolerationSeconds | default 30 }}
       {{- if .Values.gateway.image.pullSecret }}
       imagePullSecrets:
         - name: {{ .Values.gateway.image.pullSecret | quote }}
       {{- end }}
-      {{- if .Values.agents.enabled }}
+      {{- if or .Values.agents.enabled $observabilityEnabled }}
       initContainers:
+        {{- if .Values.agents.enabled }}
         {{- include "kramerius.agents.renderContainer" . | nindent 8 }}
-      {{- end }}
+        {{- end }}
+        {{- if $observabilityEnabled }}
+        - name: geoip-download
+          image: {{ (default "timberio/vector" ($v.image | default dict).repository) }}:{{ (default "0.43.0-alpine" ($v.image | default dict).tag) }}
+          imagePullPolicy: {{ default "IfNotPresent" (($v.image | default dict).pullPolicy) }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              if timeout 120 /bin/sh /scripts/download-geoip.sh; then
+                exit 0
+              fi
+              echo "GeoIP download failed; starting gateway without enrichment databases" >&2
+              exit 0
+          volumeMounts:
+            - name: vector-geoip
+              mountPath: /var/lib/vector-geoip
+            - name: vector-config
+              mountPath: /scripts
+              readOnly: true
+        {{- end }}
+{{- end }}
       containers:
         - name: openresty
           image: {{ .Values.gateway.image.repository }}:{{ .Values.gateway.image.tag }}
@@ -76,9 +107,16 @@ spec:
             - name: http
               containerPort: 80
           readinessProbe:
-            tcpSocket:
+            httpGet:
+              path: /_gw/healthz
               port: http
             periodSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /_gw/healthz
+              port: http
+            periodSeconds: 10
+            failureThreshold: 6
           lifecycle:
             preStop:
               # Let the Service drop this pod before nginx stops accepting connections.
@@ -123,7 +161,12 @@ spec:
               STOP=0
               trap 'STOP=1; kill -TERM $VECTOR_PID 2>/dev/null' TERM INT QUIT
               while [ "$STOP" = 0 ]; do
-                vector --config /etc/vector/vector.yaml --graceful-shutdown-limit-secs 20 &
+                CONFIG=/etc/vector/vector.yaml
+                if [ ! -s /var/lib/vector-geoip/geoip.mmdb ] || [ ! -s /var/lib/vector-geoip/asn.mmdb ]; then
+                  echo "GeoIP MMDB missing; starting Vector with empty GeoIP fields" >&2
+                  CONFIG=/etc/vector/vector-no-geoip.yaml
+                fi
+                vector --config "$CONFIG" --graceful-shutdown-limit-secs 20 &
                 VECTOR_PID=$!
                 wait $VECTOR_PID; RC=$?
                 [ "$STOP" = 1 ] && break
@@ -141,8 +184,8 @@ spec:
             # Vector's data_dir (file checkpoints), private to this pod.
             - name: vector-state
               mountPath: /var/lib/vector
-            # GeoIP databases, written by the geoip-init Job and geoip-updater CronJob.
-            - name: vector-data
+            # Per-pod MMDBs; the init container may leave this empty if DB-IP is unavailable.
+            - name: vector-geoip
               mountPath: /var/lib/vector-geoip
               readOnly: true
           resources:
@@ -179,9 +222,8 @@ spec:
         - name: vector-state
           emptyDir:
             sizeLimit: 16Mi
-        - name: vector-data
-          persistentVolumeClaim:
-            claimName: vector-data
-            readOnly: true
+        - name: vector-geoip
+          emptyDir:
+            sizeLimit: 512Mi
         {{- end }}
 

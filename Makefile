@@ -69,6 +69,7 @@ clickhouse-backup-check: render-check ## Exercise full and incremental S3 backup
 
 gateway-check: ## Run the gateway response cache in OpenResty; per-user responses stay per-user (needs docker/podman)
 	$(CHART_ROOT)ci/gateway-cache-cases.sh
+	$(CHART_ROOT)ci/gateway-health-cases.sh
 
 redis-check: ## Upgrade an RDB-only gateway Redis to AOF without losing gw:state (needs docker/podman)
 	$(CHART_ROOT)ci/redis-cases.sh

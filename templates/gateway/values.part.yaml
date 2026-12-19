@@ -11,6 +11,9 @@ gateway:
   # Single replica — rate/download counters live in per-process Lua shared dicts.
   # Increasing replicas would cause counters to diverge across pods; keep at 1.
   replicas: 1
+  # Seconds before a pod on an unreachable or not-ready node is evicted, so
+  # the Deployment can replace it on a healthy node without waiting 5 minutes.
+  nodeFailureTolerationSeconds: 30
 
   image:
     repository: openresty/openresty

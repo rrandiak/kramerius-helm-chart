@@ -648,9 +648,15 @@ GROUP BY hour, service, logger, exception_type;
 {{- end }}
 
 {{- define "kramerius.observability.vectorPipeline" -}}
-{{- $v := ((.Values.observability | default dict).vector | default dict) -}}
+{{- $root := . -}}
+{{- $geoipAvailable := true -}}
+{{- if hasKey . "root" -}}
+{{- $root = .root -}}
+{{- $geoipAvailable = .geoipAvailable -}}
+{{- end -}}
+{{- $v := (($root.Values.observability | default dict).vector | default dict) -}}
 {{- $endpoints := list -}}
-{{- range splitList "\n" (.Files.Get "files/gateway/endpoints.txt") -}}
+{{- range splitList "\n" ($root.Files.Get "files/gateway/endpoints.txt") -}}
 {{- $line := trim . -}}
 {{- if and $line (not (hasPrefix "#" $line)) -}}
 {{- $endpoints = append $endpoints $line -}}
@@ -659,6 +665,7 @@ GROUP BY hour, service, logger, exception_type;
 {{- if $v.pipeline -}}
 {{- $v.pipeline -}}
 {{- else -}}
+{{- if $geoipAvailable }}
 enrichment_tables:
   geoip_db:
     type: mmdb
@@ -666,6 +673,7 @@ enrichment_tables:
   asn_db:
     type: mmdb
     path: /var/lib/vector-geoip/asn.mmdb
+{{- end }}
 
 sources:
   nginx_access:
@@ -746,11 +754,13 @@ transforms:
 {{- $regex := regexReplaceAll "\\{[^}]+\\}" ($ep | replace "." "\\.") "[^/]+" }}
       if .endpoint == "unknown" && match(_path, r'^{{ $regex }}$') { .endpoint = {{ $ep | quote }} }
 {{- end }}
+
   enrich_geoip:
     type: remap
     inputs:
       - parse_nginx
     source: |-
+{{- if $geoipAvailable }}
       if !(to_bool(.is_private_ip) ?? false) {
         geo, err = get_enrichment_table_record("geoip_db", {"ip": .remote_addr})
         .continent_code = if err == null { string(geo.continent.code) ?? "" } else { "" }
@@ -765,13 +775,19 @@ transforms:
         .city_name      = ""
         .organization   = ""
       }
+{{- else }}
+      .continent_code = ""
+      .country_code = ""
+      .city_name = ""
+      .organization = ""
+{{- end }}
 
 sinks:
   clickhouse_access_logs:
     type: clickhouse
     inputs:
       - enrich_geoip
-    endpoint: "http://{{ include "kramerius.observability.clickhouseName" . }}.{{ .Values.namespace }}.svc.cluster.local:8123"
+    endpoint: "http://{{ include "kramerius.observability.clickhouseName" $root }}.{{ $root.Values.namespace }}.svc.cluster.local:8123"
     database: default
     table: nginx_access_logs
     compression: gzip
@@ -789,6 +805,29 @@ sinks:
       type: memory
       max_events: 10000
       when_full: block
+{{- end -}}
+{{- end }}
+
+{{/*
+Reject settings for storage and scheduled downloaders that no longer exist.
+Helm retains unknown values on upgrade, which would otherwise make an operator
+think the old PVC or refresh schedule still controls the running gateway.
+*/}}
+{{- define "kramerius.observability.rejectRemovedGeoipValues" -}}
+{{- $vector := ((.Values.observability | default dict).vector | default dict) -}}
+{{- if hasKey $vector "buffer" -}}
+{{- $buffer := $vector.buffer | default dict -}}
+{{- if hasKey $buffer "storage" -}}
+{{- fail "observability.vector.buffer.storage was removed: Vector now keeps GeoIP databases in a per-pod emptyDir and has no buffer PVC; delete this key from your values." -}}
+{{- end -}}
+{{- end -}}
+{{- $geoip := $vector.geoip | default dict -}}
+{{- if hasKey $geoip "image" -}}
+{{- fail "observability.vector.geoip.image was removed: the gateway Vector image now downloads GeoIP databases; delete this key from your values." -}}
+{{- end -}}
+{{- $updater := $geoip.updater | default dict -}}
+{{- if hasKey $updater "schedule" -}}
+{{- fail "observability.vector.geoip.updater.schedule was removed: GeoIP databases are downloaded at gateway pod start; delete this key from your values." -}}
 {{- end -}}
 {{- end }}
 

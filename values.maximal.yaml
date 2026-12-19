@@ -558,13 +558,6 @@ observability:
       pullSecret: "registry-pull-secret"
     # Custom Vector pipeline config. Defaults to kubernetes_logs → console (JSON).
     pipeline: ""
-    geoip:
-      image:
-        repository: alpine
-        tag: "3"
-        pullPolicy: IfNotPresent
-      updater:
-        schedule: "0 4 5 * *"
     resources:
       requests:
         cpu: "100m"
@@ -572,10 +565,6 @@ observability:
       limits:
         cpu: "500m"
         memory: "512Mi"
-    buffer:
-      storage:
-        storageClass: ""
-        size: "10Gi"
 
   clickhouse:
     image:

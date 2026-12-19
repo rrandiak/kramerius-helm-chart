@@ -61,6 +61,12 @@ expect_failure "kramerius-curator without a Tomcat password" \
 
 expect_failure "removed gateway.rateLimits is rejected, not ignored" "gateway.rateLimits was removed" \
   "${MINIMAL[@]}" --set 'gateway.rateLimits[0].pathPrefix=/'
+expect_failure "removed Vector buffer storage is rejected" "observability.vector.buffer.storage was removed" \
+  "${MAXIMAL[@]}" --set observability.vector.buffer.storage.size=1Gi
+expect_failure "removed GeoIP downloader image is rejected" "observability.vector.geoip.image was removed" \
+  "${MAXIMAL[@]}" --set observability.vector.geoip.image.repository=alpine
+expect_failure "removed GeoIP updater schedule is rejected" "observability.vector.geoip.updater.schedule was removed" \
+  "${MAXIMAL[@]}" --set observability.vector.geoip.updater.schedule='0 4 5 * *'
 
 expect_failure "exposed mcp without a TLS secret" "networking.mcp.tlsSecretName is required" \
   "${MAXIMAL[@]}" --set networking.mcp.tlsSecretName=

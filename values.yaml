@@ -72,6 +72,8 @@ networking:
 # Ingress main host points at Service "gateway-openresty".
 # ---------------------------------------------------------------------------
 gateway:
+  # Seconds before a pod on a failed node is evicted and replaced elsewhere.
+  nodeFailureTolerationSeconds: 30
   image:
     repository: openresty/openresty
     tag: "1.27.1.2-3-alpine"
@@ -1044,15 +1046,9 @@ observability:
     # emptyDir shared by openresty and the vector sidecar for the access log.
     gatewayLogs:
       size: "256Mi"
-    geoip:
-      # Image for the GeoIP database downloader (geoip-init Job and geoip-updater CronJob).
-      image:
-        repository: alpine
-        tag: "3"
-        pullPolicy: IfNotPresent
-      updater:
-        # Cron schedule for the monthly DB refresh. Default: 5th of each month at 04:00.
-        schedule: "0 4 5 * *"
+    # GeoIP MMDBs download into a per-pod emptyDir at gateway pod start.
+    # DB-IP publishes monthly; no CronJob refreshes an already-running pod.
+    geoip: {}
     resources:
       requests:
         cpu: "100m"
@@ -1060,10 +1056,6 @@ observability:
       limits:
         cpu: "500m"
         memory: "512Mi"
-    buffer:
-      storage:
-        storageClass: ""
-        size: ""
 
   clickhouse:
     # Admin credentials used by ClickHouse and every client in the stack
