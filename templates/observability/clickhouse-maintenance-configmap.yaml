@@ -1,0 +1,30 @@
+{{- if eq (include "kramerius.observability.enabled" .) "true" }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: clickhouse-maintenance
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "kramerius.labels" . | nindent 4 }}
+    app.kubernetes.io/name: {{ include "kramerius.observability.clickhouseName" . }}
+    app.kubernetes.io/component: observability
+data:
+  clickhouse-maintenance.sh: |
+{{ .Files.Get "files/observability/clickhouse-maintenance.sh" | indent 4 }}
+  init.sql: |
+    {{- include "kramerius.observability.clickhouseInitSql" . | nindent 4 }}
+{{- if eq (include "kramerius.observability.mcpEnabled" .) "true" }}
+  mcp-access.sql: |
+    {{- include "kramerius.observability.clickhouseMcpAccessSql" . | nindent 4 }}
+{{- end }}
+{{- if eq (include "kramerius.observability.detectionEnabled" .) "true" }}
+  detector-access.sql: |
+    {{- include "kramerius.observability.clickhouseDetectionAccessSql" . | nindent 4 }}
+{{- end }}
+  views-otel.sql: |
+    {{- include "kramerius.observability.clickhouseOtelViewsSql" . | nindent 4 }}
+  views-otel-logs.sql: |
+    {{- include "kramerius.observability.clickhouseOtelLogViewsSql" . | nindent 4 }}
+  views-spanmetrics.sql: |
+    {{- include "kramerius.observability.clickhouseSpanMetricViewsSql" . | nindent 4 }}
+{{- end }}

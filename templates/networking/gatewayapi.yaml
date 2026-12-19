@@ -7,6 +7,7 @@
 {{- $gm := $net.gatewayManager | default dict -}}
 {{- $ad := $net.admin | default dict -}}
 {{- $hx := $net.hyperdx | default dict -}}
+{{- $mcp := $net.mcp | default dict -}}
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
@@ -79,6 +80,20 @@ spec:
         mode: Terminate
         certificateRefs:
           - name: {{ $hx.tlsSecretName }}
+            kind: Secret
+      allowedRoutes:
+        namespaces:
+          from: Same
+    {{- end }}
+    {{- if eq (include "kramerius.networking.mcpExposed" .) "true" }}
+    - name: kramerius-mcp-https
+      hostname: {{ $mcp.host | quote }}
+      port: 443
+      protocol: HTTPS
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: {{ $mcp.tlsSecretName }}
             kind: Secret
       allowedRoutes:
         namespaces:
@@ -233,6 +248,37 @@ spec:
       backendRefs:
         - name: {{ include "kramerius.observability.hyperdxName" . }}
           port: 8080
+{{- end }}
+
+{{- if eq (include "kramerius.networking.mcpExposed" .) "true" }}
+---
+{{/* HTTPRoute: mcp host → mcp-clickhouse */}}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: kramerius-mcp
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "kramerius.labels" . | nindent 4 }}
+  {{- with $mcp.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  parentRefs:
+    - name: kramerius-gateway
+      namespace: {{ .Values.namespace }}
+      sectionName: kramerius-mcp-https
+  hostnames:
+    - {{ $mcp.host | quote }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: {{ include "kramerius.observability.mcpName" . }}
+          port: 8000
 {{- end }}
 
 {{- end }}

@@ -1,8 +1,8 @@
 -- sticky_balancer.lua
 -- Client-IP-based sticky routing with failover across kramerius pods.
--- Resolves headless service DNS to discover pod IPs, picks a backend using
--- consistent hashing on the real client IP (from X-Forwarded-For), and
--- retries the next pod in the ring when a connection fails.
+-- Resolves headless service DNS to discover pod IPs, picks a backend by
+-- rendezvous (highest-random-weight) hashing on the real client IP (from
+-- X-Forwarded-For), and retries the next-ranked pod when a connection fails.
 --
 -- Used in two places:
 --   init_worker_by_lua  → init() registers backends and starts DNS refresh
@@ -63,7 +63,7 @@ local function resolve_a_records(dns_name)
             table.insert(ips, ans.address)
         end
     end
-    table.sort(ips)  -- stable ordering for consistent hashing
+    table.sort(ips)  -- stable ordering keeps logs and round-robin readable
     return ips
 end
 
@@ -78,6 +78,27 @@ local function refresh(premature)
 end
 
 -- ── public API ───────────────────────────────────────────────────────────────
+
+--- The pod for attempt `try` (1 = first) of the client identified by `key`.
+--- Rendezvous hashing: every pod scores the key and the highest score wins, so
+--- adding or removing a pod moves only that pod's share of clients (1/(N+1)),
+--- not nearly all of them as `hash % N` did — which under an autoscaler would
+--- cold-start every client's affinity at exactly the moment load is high.
+--- A retry takes the next-ranked pod, so each attempt reaches a different pod.
+function _M.pick_pod(pods, key, try)
+    local ranked = {}
+    for i, pod in ipairs(pods) do
+        ranked[i] = { pod = pod, score = ngx.crc32_long(key .. "|" .. pod) }
+    end
+    table.sort(ranked, function(a, b)
+        if a.score ~= b.score then
+            return a.score > b.score
+        end
+        return a.pod < b.pod
+    end)
+
+    return ranked[(try - 1) % #ranked + 1].pod
+end
 
 --- Register a backend for load balancing.
 -- @param name      short key, e.g. "public" or "curator"
@@ -143,21 +164,19 @@ function _M.balance()
         ctx.balancer_try = (ctx.balancer_try or 1) + 1
     end
 
-    local idx
+    local peer
     if _enabled and ctx.sticky_client_ip then
-        -- Sticky: consistent hash with linear probe on retry
-        local base = ngx.crc32_long(ctx.sticky_client_ip) % #b.pods
-        idx = (base + ctx.balancer_try - 1) % #b.pods + 1
+        peer = _M.pick_pod(b.pods, ctx.sticky_client_ip, ctx.balancer_try)
     else
         -- Round-robin when sticky is disabled
         if not ctx.rr_base then
             ctx.rr_base = ngx.shared.rate_misc:incr(
                 "sb:rr:" .. backend_name, 1, 0)
         end
-        idx = ((ctx.rr_base - 1) + ctx.balancer_try - 1) % #b.pods + 1
+        peer = b.pods[((ctx.rr_base - 1) + ctx.balancer_try - 1) % #b.pods + 1]
     end
 
-    local ok, err = balancer.set_current_peer(b.pods[idx], b.port)
+    local ok, err = balancer.set_current_peer(peer, b.port)
     if not ok then
         ngx.log(ngx.ERR, "sticky_balancer: set_current_peer failed: ", err)
     end

@@ -1,0 +1,20 @@
+# Placeholder secrets layered over every values profile by the render checks.
+# Profiles that enable a component requiring a secret would otherwise fail to
+# render, which is the intended behaviour outside CI. Not for deployment.
+# Every credential that must live only in a Secret uses the same marker,
+# ci-secret-placeholder; render-matrix.sh fails if it shows up anywhere else.
+observability:
+  mcp:
+    authToken: ci-secret-placeholder
+    clickhousePassword: ci-secret-placeholder
+  clickhouse:
+    user: ci-secret-placeholder
+    password: ci-secret-placeholder
+  hyperdx:
+    apiKey: ci-secret-placeholder
+krameriusPublic:
+  env:
+    TOMCAT_PASSWORD: ci-tomcat-placeholder
+krameriusCurator:
+  env:
+    TOMCAT_PASSWORD: ci-tomcat-placeholder

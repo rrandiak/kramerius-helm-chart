@@ -7,6 +7,7 @@
 {{- $gm := $net.gatewayManager | default dict -}}
 {{- $ad := $net.admin | default dict -}}
 {{- $hx := $net.hyperdx | default dict -}}
+{{- $mcp := $net.mcp | default dict -}}
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -168,6 +169,40 @@ spec:
             backend:
               service:
                 name: {{ include "kramerius.observability.hyperdxName" . }}
+                port:
+                  name: http
+{{- end }}
+
+{{/* === mcp-clickhouse === */}}
+{{- if eq (include "kramerius.networking.mcpExposed" .) "true" }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: kramerius-mcp
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "kramerius.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ingress-mcp
+  {{- with $mcp.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  ingressClassName: {{ $net.className }}
+  tls:
+    - hosts:
+        - {{ $mcp.host | quote }}
+      secretName: {{ $mcp.tlsSecretName }}
+  rules:
+    - host: {{ $mcp.host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "kramerius.observability.mcpName" . }}
                 port:
                   name: http
 {{- end }}

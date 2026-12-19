@@ -72,6 +72,7 @@ spec:
           env:
 {{- include "kramerius.tomcatLogsPodNameEnv" . | nindent 12 }}
             {{- $pubEnv := mergeOverwrite (deepCopy (.Values.krameriusPublic.env | default dict)) (.Values.krameriusPublic.shadowEnv | default dict) }}
+            {{- include "kramerius.requireTomcatPassword" (dict "env" $pubEnv "path" "krameriusPublic.env.TOMCAT_PASSWORD") }}
             {{- range $k, $v := $pubEnv }}
             {{- if ne $k "CATALINA_OPTS" }}
             - name: {{ $k }}
@@ -87,7 +88,7 @@ spec:
               value: {{ include "kramerius.processManagerUrl" . | quote }}
             {{- end }}
             - name: CATALINA_OPTS
-              value: {{ if (.Values.krameriusPublic.catalinaOptsOverride | default "") | trim }}{{ .Values.krameriusPublic.catalinaOptsOverride | trim | quote }}{{ else }}{{ include "kramerius.mergeCatalinaOpts" (dict "root" . "memory" .Values.krameriusPublic.catalinaOptsMemory "javaagents" (.Values.krameriusPublic.javaagents | default list) "extra" .Values.krameriusPublic.catalinaOptsExtra "otelComp" ((.Values.observability | default dict).otel | default dict).krameriusPublic "otelServiceName" "kramerius-public" "globalShadow" ((.Values.shadow | default dict).catalinaOpts | default "")) | quote }}{{ end }}
+              value: {{ if (.Values.krameriusPublic.catalinaOptsOverride | default "") | trim }}{{ .Values.krameriusPublic.catalinaOptsOverride | trim | quote }}{{ else }}{{ include "kramerius.mergeCatalinaOpts" (dict "root" . "memory" .Values.krameriusPublic.catalinaOptsMemory "javaagents" (.Values.krameriusPublic.javaagents | default list) "extra" .Values.krameriusPublic.catalinaOptsExtra "otelComp" ((.Values.observability | default dict).otel | default dict).krameriusPublic "otelServiceName" "kramerius-public" "otelServiceVersion" (.Values.krameriusPublic.image.tag | default "") "globalShadow" ((.Values.shadow | default dict).catalinaOpts | default "")) | quote }}{{ end }}
           volumeMounts:
             - mountPath: /root/.kramerius4
               name: kramerius-public-config-dir

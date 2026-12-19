@@ -1,20 +1,68 @@
 # Kramerius Helm chart — local dev.
 # Optional: set GATEWAY_MANAGER_PORT / SLACK_SIGNING_SECRET, then:
-#   make run
+#   make run      (make help lists every target)
 
 CHART_ROOT  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 DEV_DIR     := $(CHART_ROOT)dev
 RUN_DIR     := $(CHART_ROOT).run
 
-.PHONY: default run stop logs
+.DEFAULT_GOAL := help
+MAKEFLAGS += --no-print-directory
 
-default: run
+.PHONY: help run stop logs \
+	check lint render-check negative-check rollout-check values-check config-check clickhouse-check gateway-check redis-check lua-check python-check
 
-run:
+help: ## Show this help
+	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
+		awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2}'
+
+# ─── Local dev ───
+
+run: ## Start the local dev stack
 	docker compose -f $(DEV_DIR)/docker-compose.dev.yaml up --build -d
 
-stop:
+stop: ## Stop the local dev stack
 	docker compose -f $(DEV_DIR)/docker-compose.dev.yaml down
 
-logs:
+logs: ## Follow the local dev stack logs
 	docker compose -f $(DEV_DIR)/docker-compose.dev.yaml logs -f
+
+# ─── Quality gate (CI runs `make check`) ───
+
+check: lint render-check negative-check rollout-check values-check config-check clickhouse-check gateway-check redis-check lua-check python-check ## Run every chart check
+
+lint: ## helm lint against every values profile
+	@for profile in minimal standard cdk maximal; do \
+		helm lint $(CHART_ROOT) --quiet -f $(CHART_ROOT)values.$$profile.yaml \
+			-f $(CHART_ROOT)ci/values.ci.yaml || exit 1; \
+	done
+
+render-check: ## Render every profile x networking mode and parse the YAML
+	$(CHART_ROOT)ci/render-matrix.sh
+
+negative-check: ## Renders that must fail with the intended message
+	$(CHART_ROOT)ci/negative-cases.sh
+
+rollout-check: ## A config change rolls exactly the pods that read it
+	$(CHART_ROOT)ci/rollout-cases.sh
+
+values-check: ## Every key in templates/*/values.part.yaml exists in values.yaml
+	python3 $(CHART_ROOT)ci/values-drift.py
+
+config-check: render-check ## Validate rendered Vector, collector and Lua configs (needs docker/podman, luajit)
+	$(CHART_ROOT)ci/validate-configs.sh
+
+clickhouse-check: render-check ## Run the maintenance Job against a real ClickHouse seeded with pre-1.4.0 tables (needs docker/podman)
+	$(CHART_ROOT)ci/clickhouse-cases.sh
+
+gateway-check: ## Run the gateway response cache in OpenResty; per-user responses stay per-user (needs docker/podman)
+	$(CHART_ROOT)ci/gateway-cache-cases.sh
+
+redis-check: ## Upgrade an RDB-only gateway Redis to AOF without losing gw:state (needs docker/podman)
+	$(CHART_ROOT)ci/redis-cases.sh
+
+lua-check: ## Lua unit tests (ci/lua/) with resty against files/gateway (needs docker/podman)
+	$(CHART_ROOT)ci/lua-cases.sh
+
+python-check: ## Management client unit tests in its own image (needs docker/podman)
+	$(CHART_ROOT)ci/python-cases.sh

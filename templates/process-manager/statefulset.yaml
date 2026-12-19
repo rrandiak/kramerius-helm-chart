@@ -53,7 +53,7 @@ spec:
             {{- end }}
             {{- end }}
             - name: JAVA_OPTS
-              value: {{ include "kramerius.mergeCatalinaOpts" (dict "root" . "memory" .Values.processManager.catalinaOptsMemory "javaagents" (.Values.processManager.javaagents | default list) "extra" .Values.processManager.catalinaOptsExtra "otelComp" ((.Values.observability | default dict).otel | default dict).processManager "otelServiceName" "process-manager" "globalShadow" ((.Values.shadow | default dict).catalinaOpts | default "")) | quote }}
+              value: {{ include "kramerius.mergeCatalinaOpts" (dict "root" . "memory" .Values.processManager.catalinaOptsMemory "javaagents" (.Values.processManager.javaagents | default list) "extra" .Values.processManager.catalinaOptsExtra "otelComp" ((.Values.observability | default dict).otel | default dict).processManager "otelServiceName" "process-manager" "otelServiceVersion" (.Values.processManager.image.tag | default "") "globalShadow" ((.Values.shadow | default dict).catalinaOpts | default "")) | quote }}
             - name: JDBC_URL
               value: {{ include "kramerius.database.jdbcUrl" (dict "root" . "role" "process") | quote }}
             - name: JDBC_USERNAME

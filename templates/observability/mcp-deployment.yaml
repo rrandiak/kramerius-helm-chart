@@ -1,0 +1,111 @@
+{{- if eq (include "kramerius.observability.mcpEnabled" .) "true" }}
+{{- $m := ((.Values.observability | default dict).mcp | default dict) }}
+{{- $ns := .Values.namespace }}
+{{- $secret := include "kramerius.observability.mcpSecretName" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "kramerius.observability.mcpName" . }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "kramerius.labels" . | nindent 4 }}
+    app.kubernetes.io/name: {{ include "kramerius.observability.mcpName" . }}
+    app.kubernetes.io/component: observability
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "kramerius.observability.mcpName" . }}
+      app.kubernetes.io/component: observability
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ include "kramerius.observability.mcpName" . }}
+        app.kubernetes.io/component: observability
+      annotations:
+        checksum/mcp-config: {{ include "kramerius.checksum.mcpPod" . | quote }}
+    spec:
+      {{- if (($m.image | default dict).pullSecret) }}
+      imagePullSecrets:
+        - name: {{ (($m.image | default dict).pullSecret) | quote }}
+      {{- end }}
+      containers:
+        - name: mcp-clickhouse
+          image: {{ (default "ghcr.io/clickhouse/mcp-clickhouse" ($m.image | default dict).repository) }}:{{ (default "0.6.0" ($m.image | default dict).tag) }}
+          imagePullPolicy: {{ default "IfNotPresent" (($m.image | default dict).pullPolicy) }}
+          ports:
+            - containerPort: 8000
+              name: http
+          env:
+            # --- transport (MCP endpoint is /mcp, health is /health) ---
+            - name: CLICKHOUSE_MCP_SERVER_TRANSPORT
+              value: "http"
+            - name: CLICKHOUSE_MCP_BIND_HOST
+              value: "0.0.0.0"
+            - name: CLICKHOUSE_MCP_BIND_PORT
+              value: "8000"
+            # A wildcard bind cannot infer its public Host, so this allowlist is
+            # mandatory: any request whose Host is not listed is rejected.
+            - name: CLICKHOUSE_MCP_ALLOWED_HOSTS
+              value: {{ include "kramerius.observability.mcpAllowedHosts" . | quote }}
+            {{- with ($m.trustedProxies | default list) }}
+            - name: CLICKHOUSE_MCP_TRUSTED_PROXIES
+              value: {{ join "," . | quote }}
+            {{- end }}
+            # --- auth (required for the http transport) ---
+            - name: CLICKHOUSE_MCP_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: auth-token
+            # --- clickhouse ---
+            # Defaults upstream are 8443/secure; in-cluster ClickHouse is plain
+            # HTTP on 8123, so both keys must be set explicitly.
+            - name: CLICKHOUSE_HOST
+              value: {{ printf "%s.%s.svc.cluster.local" (include "kramerius.observability.clickhouseName" .) $ns | quote }}
+            - name: CLICKHOUSE_PORT
+              value: "8123"
+            - name: CLICKHOUSE_SECURE
+              value: "false"
+            - name: CLICKHOUSE_USER
+              value: "mcp"
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: clickhouse-password
+            - name: CLICKHOUSE_DATABASE
+              value: "default"
+            # --- safety ---
+            # The real boundary is the `mcp` user's grants (SELECT only); these
+            # are the client-side second layer.
+            - name: CLICKHOUSE_ALLOW_WRITE_ACCESS
+              value: "false"
+            - name: CLICKHOUSE_ALLOW_DROP
+              value: "false"
+            - name: CHDB_ENABLED
+              value: "false"
+            - name: CLICKHOUSE_MCP_QUERY_TIMEOUT
+              value: {{ $m.queryTimeout | default 30 | quote }}
+            - name: CLICKHOUSE_MCP_MAX_WORKERS
+              value: {{ $m.maxWorkers | default 10 | quote }}
+          # /health is unauthenticated and exempt from Host validation; it
+          # returns 503 when ClickHouse is unreachable, which turns bad
+          # credentials into NotReady instead of a confusing tool error.
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          # Liveness is a socket check, not /health: /health also reports 503
+          # when ClickHouse is down, and restarting this pod does not fix that.
+          livenessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            failureThreshold: 5
+          resources:
+            {{- toYaml ($m.resources | default dict) | nindent 12 }}
+{{- end }}

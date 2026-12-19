@@ -1,3 +1,4 @@
+{{- include "kramerius.gateway.rejectRemovedValues" . }}
 {{- $observabilityEnabled := eq (include "kramerius.observability.enabled" .) "true" }}
 {{- $v := ((.Values.observability | default dict).vector | default dict) }}
 apiVersion: apps/v1
@@ -30,6 +31,10 @@ spec:
       {{- if .Values.gateway.image.pullSecret }}
       imagePullSecrets:
         - name: {{ .Values.gateway.image.pullSecret | quote }}
+      {{- end }}
+      {{- if .Values.agents.enabled }}
+      initContainers:
+        {{- include "kramerius.agents.renderContainer" . | nindent 8 }}
       {{- end }}
       containers:
         - name: openresty
@@ -80,6 +85,11 @@ spec:
               mountPath: /etc/nginx/lua
             - name: errors
               mountPath: /etc/nginx/errors
+            {{- if .Values.agents.enabled }}
+            - name: agents-site
+              mountPath: /etc/nginx/kramerius-agents
+              readOnly: true
+            {{- end }}
             {{- if eq (include "kramerius.gateway.cachingDiskEnabled" .) "true" }}
             - name: proxy-cache
               mountPath: /var/cache/nginx/proxy
@@ -94,6 +104,9 @@ spec:
         - name: vector
           image: {{ (default "timberio/vector" ($v.image | default dict).repository) }}:{{ (default "0.43.0-alpine" ($v.image | default dict).tag) }}
           imagePullPolicy: {{ default "IfNotPresent" (($v.image | default dict).pullPolicy) }}
+          envFrom:
+            - secretRef:
+                name: {{ include "kramerius.observability.clickhouseSecretName" . }}
           command:
             - /bin/sh
             - -c
@@ -138,6 +151,11 @@ spec:
         - name: errors
           configMap:
             name: gateway-openresty-errors
+        {{- if .Values.agents.enabled }}
+        - name: agents-site
+          emptyDir:
+            sizeLimit: 16Mi
+        {{- end }}
         {{- if eq (include "kramerius.gateway.cachingDiskEnabled" .) "true" }}
         - name: proxy-cache
           emptyDir:

@@ -38,6 +38,10 @@ spec:
               value: /app
             - name: TZ
               value: {{ .Values.timezone | quote }}
+            - name: BAN_DEFAULT_TTL
+              value: {{ ((.Values.gateway.bans | default dict).defaultTtl | default "24h") | quote }}
+            - name: USER_RESOLUTION_ENABLED
+              value: {{ ((.Values.gateway.userResolution | default dict).enabled | default false) | toString | quote }}
             {{- if or .Values.gateway.managementApi.existingSecret .Values.gateway.managementApi.secret }}
             - name: MANAGEMENT_API_SECRET
               {{- if .Values.gateway.managementApi.existingSecret }}

@@ -46,6 +46,43 @@ gateway:
   # URI prefix routed to the curator (admin) backend; all other requests go to public.
   curatorPathPrefix: "/search/api/admin/"
 
+  # Terms of use, sent with every response the gateway gives — proxied, cached or a
+  # 429 — as `Link: <url>; rel="terms-of-service"` (RFC 6903), so API clients that
+  # never see the web client's consent dialog are told the terms too. Empty: no header.
+  # Example: https://www.mzk.cz/podminky-uziti
+  termsOfServiceUrl: ""
+
+  # Access log — the client fingerprint and any extra headers to keep.
+  accessLog:
+    # Request headers logged as-is, on top of the fixed fingerprint columns
+    # (Accept, Accept-Language, Accept-Encoding, Sec-CH-UA*, Sec-Fetch-*,
+    # X-Forwarded-For, whether a cookie was sent). They land in ClickHouse as
+    # nginx_access_logs.extra_headers, a Map: extra_headers['dnt']. Lower-case
+    # names. Credentials (Authorization, Cookie, CDK-TOKEN-PARAMETERS, the
+    # kramerius-agents client token) are refused: the log is readable through
+    # HyperDX and the MCP server. Each one adds to every row, so keep the list to
+    # headers a question needs. Examples: dnt, from, upgrade-insecure-requests,
+    # sec-gpc, priority, te, origin, or x-ja4 when an edge in front computes TLS
+    # fingerprints and forwards them.
+    extraHeaders: []
+    # Headers left out of header_names and hdr_fp because a proxy in front of
+    # the gateway adds or rewrites them: the fingerprint should describe the
+    # client, not the path to us. A trailing * matches a prefix. Add whatever
+    # your ingress or load balancer injects.
+    fingerprintIgnoreHeaders:
+      - host
+      - connection
+      - forwarded
+      - via
+      - x-request-id
+      - x-real-ip
+      - x-scheme
+      - x-forwarded-*
+      - x-original-*
+      - x-envoy-*
+      - traceparent
+      - tracestate
+
   # Per-deployment informational text included in 429 responses (rate-limit and download-quota
   # share one response template). Example: "Contact support@example.com to request higher limits."
   # Leave empty to show the auto-generated section only.
@@ -54,9 +91,16 @@ gateway:
   # Include the current limit values in the 429 response body.
   error429IncludeLimits: true
 
+  # Duration of a ban added without one, in the UI or via Slack: 30m, 24h, 7d
+  # or "permanent". Expiring by default is deliberate — a ban issued during an
+  # incident is exactly the one that should end on its own. Bans stored before
+  # expiry existed have none and stay permanent.
+  bans:
+    defaultTtl: 24h
+
   # Session affinity — sticky routing to kramerius pods based on client IP.
   # The gateway resolves headless service DNS to discover pod IPs, then uses
-  # consistent hashing on the real client IP (from X-Forwarded-For) to pin
+  # rendezvous hashing on the real client IP (from X-Forwarded-For) to pin
   # each client to a specific backend pod.
   sessionAffinity:
     enabled: true
@@ -83,16 +127,24 @@ gateway:
       maxEntryBytes: 2097152
     disk:
       emptyDirSizeLimit: 8Gi
+    # Each rule's `shared` decides who may use its cache:
+    #   false (default) — requests carrying Authorization or CDK-TOKEN-PARAMETERS
+    #                     bypass the rule entirely (no hit served, nothing stored).
+    #                     Required for anything whose response depends on the
+    #                     user or their licences.
+    #   true            — one cache for everyone, logged in or not. Only for
+    #                     endpoints known to return the same bytes to every caller.
     # Example (disabled by default):
     # rules:
     #   - pathTemplates:
-    #       - "/search/api/{version}/search"
+    #       - "/search/api/client/v7.0/search"
     #     cacheType: lua_shared_dict
     #     ttl: 60
     #     minHits: 2
     #   - pathTemplates:
-    #       - "/search/img/{path}"
+    #       - "/search/api/client/v7.0/items/{pid}/image/thumb"
     #     cacheType: proxy_cache
+    #     shared: true
     #     ttl: 86400
     #     minHits: 2
     #     keysZone: 32m

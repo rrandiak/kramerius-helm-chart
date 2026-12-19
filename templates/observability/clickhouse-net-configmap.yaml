@@ -26,6 +26,34 @@ data:
         <console>true</console>
         <log remove="1"/>
         <errorlog remove="1"/>
+        <level>{{ ((.Values.observability.clickhouse.systemLogs | default dict).level) | default "information" }}</level>
       </logger>
+    </clickhouse>
+{{- $sl := (.Values.observability.clickhouse.systemLogs | default dict) }}
+{{- $ret := ($sl.retention | default dict) }}
+{{/*
+  Table name -> values key -> default retention in days.
+  hasKey, not `default`: `0 | default N` yields N, which would silently ignore
+  an explicit `0` (the documented way to disable a table's TTL).
+*/}}
+{{- $tables := list
+      (dict "name" "text_log"                "key" "textLog"               "days" 3)
+      (dict "name" "trace_log"               "key" "traceLog"              "days" 3)
+      (dict "name" "metric_log"              "key" "metricLog"             "days" 7)
+      (dict "name" "asynchronous_metric_log" "key" "asynchronousMetricLog" "days" 7)
+      (dict "name" "latency_log"             "key" "latencyLog"            "days" 7)
+      (dict "name" "query_log"               "key" "queryLog"              "days" 14)
+      (dict "name" "part_log"                "key" "partLog"               "days" 14) }}
+  system-logs.xml: |
+    <clickhouse>
+    {{- range $t := $tables }}
+    {{- $days := $t.days }}
+    {{- if hasKey $ret $t.key }}{{ $days = index $ret $t.key }}{{ end }}
+    {{- if and (eq $t.name "text_log") (not $sl.textLog) }}
+      <text_log remove="1"/>
+    {{- else if gt (int $days) 0 }}
+      <{{ $t.name }}><ttl>event_date + INTERVAL {{ int $days }} DAY DELETE</ttl></{{ $t.name }}>
+    {{- end }}
+    {{- end }}
     </clickhouse>
 {{- end }}

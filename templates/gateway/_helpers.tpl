@@ -77,6 +77,14 @@ return {
     {{ . | quote }},
     {{- end }}
   },
+  -- Headers left out of the access log's header_names and hdr_fp.
+  access_log = {
+    fingerprint_ignore = {
+      {{- range (.Values.gateway.accessLog | default dict).fingerprintIgnoreHeaders | default list }}
+      {{ . | lower | quote }},
+      {{- end }}
+    },
+  },
   session_affinity = {
     {{- $sa := .Values.gateway.sessionAffinity | default dict }}
     enabled          = {{ $sa.enabled | default true }},
@@ -113,6 +121,7 @@ return {
       cacheType = {{ $r.cacheType | default "proxy_cache" | quote }},
       ttl = {{ $r.ttl | int }},
       minHits = {{ $r.minHits | default 2 | int }},
+      shared = {{ $r.shared | default false }},
 {{- if eq ($r.cacheType | default "proxy_cache") "proxy_cache" }}
       namedLocation = {{ printf "@gw_cache_%d" $i | quote }},
 {{- end }}
@@ -122,3 +131,37 @@ return {
 }
 {{- end }}
 
+{{/*
+Fails on gateway values that look like rate-limit configuration but were never
+read by any template or Lua module. Rules live in Redis gw:state; a value here
+would leave an operator believing rate limiting was configured.
+*/}}
+{{- define "kramerius.gateway.rejectRemovedValues" -}}
+{{- range $key := list "rateLimits" "downloadLimits" "rateLimitWhitelist" -}}
+{{- if hasKey $.Values.gateway $key -}}
+{{- fail (printf "gateway.%s was removed: it never configured anything. Rate-limit rules, quotas and bans live in Redis gw:state and are managed through the gateway management client; delete the key from your values." $key) -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+The access log's extra_headers JSON object: one "<name>":"$http_<name>" pair
+per gateway.accessLog.extraHeaders entry, "{}" when there are none. Names are
+lower-cased; credentials are refused, since the log is readable
+through HyperDX and the MCP server.
+*/}}
+{{- define "kramerius.gateway.accessLogExtraHeaders" -}}
+{{- $refused := list "authorization" "proxy-authorization" "cookie" "cdk-token-parameters" "x-kramerius-client-token" -}}
+{{- $pairs := list -}}
+{{- range $raw := (.Values.gateway.accessLog | default dict).extraHeaders | default list -}}
+{{- $name := lower $raw -}}
+{{- if not (regexMatch "^[a-z0-9][a-z0-9-]*$" $name) -}}
+{{- fail (printf "gateway.accessLog.extraHeaders: %q is not a header name (letters, digits and dashes)" $raw) -}}
+{{- end -}}
+{{- if has $name $refused -}}
+{{- fail (printf "gateway.accessLog.extraHeaders: %q carries credentials and is never logged" $name) -}}
+{{- end -}}
+{{- $pairs = append $pairs (printf "\"%s\":\"$http_%s\"" $name (replace "-" "_" $name)) -}}
+{{- end -}}
+{{- printf "{%s}" (join "," $pairs) -}}
+{{- end }}

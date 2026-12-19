@@ -68,6 +68,17 @@ workersDefaults:
 # If observability.otel.collector.enabled=true, workers export traces to the
 # in-cluster collector (tail sampling capable) instead of directly to ClickHouse.
 
+# Default requests/limits for every worker group; a group's own `resources`
+# overrides them key by key. The memory limit must exceed -Xmx by at least 1Gi
+# (metaspace, code cache, native memory) or the JVM is OOM-killed under load.
+  resources:
+    requests:
+      cpu: 250m
+      memory: 640Mi
+    limits:
+      cpu: 1500m
+      memory: 3Gi
+
 # PVC for Tomcat logs (access log, catalina.out) shared by all worker StatefulSets.
 # Each StatefulSet creates its own volumeClaimTemplates entry from this spec, so PVC
 # names are scoped per group (worker-<name>-tomcat-logs-<ordinal>).

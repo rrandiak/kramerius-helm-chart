@@ -289,10 +289,16 @@ Replicas are omitted so scaling does not force a rolling restart.
 {{- $_ := set $files $path ($.Files.Get $path) -}}
 {{- end -}}
 {{- $vector := "" -}}
+{{- $credentials := "" -}}
 {{- if eq (include "kramerius.observability.enabled" .) "true" -}}
 {{- $vector = include "kramerius.observability.vectorPipeline" . -}}
+{{- $credentials = include "kramerius.checksum.clickhouseCredentials" . -}}
 {{- end -}}
-{{- mustToJson (dict "gateway" .Values.gateway "namespace" .Values.namespace "files" $files "vector" $vector) | sha256sum -}}
+{{- mustToJson (dict "gateway" .Values.gateway "namespace" .Values.namespace "agents" (include "kramerius.agents.renderChecksum" .) "files" $files "vector" $vector "clickhouseCredentials" $credentials) | sha256sum -}}
+{{- end }}
+
+{{- define "kramerius.checksum.gatewayRedisPod" -}}
+{{- mustToJson (dict "redis" (.Values.gateway.redis | default dict) "start" (.Files.Get "files/gateway/redis-start.sh")) | sha256sum -}}
 {{- end }}
 
 {{- define "kramerius.checksum.gatewayManagementPod" -}}
@@ -308,3 +314,14 @@ Replicas are omitted so scaling does not force a rolling restart.
 {{- mustToJson (dict "hazelcast" .Values.hazelcast "timezone" .Values.timezone) | sha256sum -}}
 {{- end }}
 
+{{/*
+Fails the render when a Tomcat Manager password is unset or still the old
+documented default — a deploy should not quietly ship a known credential.
+Usage: include "kramerius.requireTomcatPassword" (dict "env" $mergedEnv "path" "krameriusPublic.env.TOMCAT_PASSWORD")
+*/}}
+{{- define "kramerius.requireTomcatPassword" -}}
+{{- $password := (index .env "TOMCAT_PASSWORD" | default "") | toString | trim -}}
+{{- if or (eq $password "") (eq $password "changeme") -}}
+{{- fail (printf "%s is required and must not be \"changeme\"" .path) -}}
+{{- end -}}
+{{- end }}

@@ -127,7 +127,7 @@ in behaviour is driven entirely by the generated `configuration.properties`
 krameriusCurator:
   catalinaOptsMemory: "-Xms4g -Xmx8g"
   env:
-    TOMCAT_PASSWORD: "changeme"
+    TOMCAT_PASSWORD: "<generate: openssl rand -hex 16>"
 ```
 
 Curator batch operations (re-indexing large collections, bulk FOXML

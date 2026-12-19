@@ -21,6 +21,7 @@ and storage-media.
   "includeProcessManagerHost" true
   "includeKeycloak" true
   "includeCdk" true
+  "public" true
 ) }}
 {{- end }}
 

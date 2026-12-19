@@ -1,0 +1,18 @@
+{{- if and .Values.agents.enabled .Values.agents.mcp.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: kramerius-agents
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "kramerius.labels" . | nindent 4 }}
+    {{- include "kramerius.agents.matchLabels" . | nindent 4 }}
+spec:
+  # ClusterIP, not headless: the gateway resolves it once and kube-proxy balances.
+  selector:
+    {{- include "kramerius.agents.matchLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+{{- end }}

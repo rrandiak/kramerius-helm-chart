@@ -42,6 +42,20 @@ networking:
     annotations:
       cert-manager.io/cluster-issuer: letsencrypt
       nginx.ingress.kubernetes.io/real-ip-header: X-Forwarded-For
+  mcp:
+    # Empty (default): mcp-clickhouse is ClusterIP only, reachable through
+    # `kubectl port-forward` or from inside the cluster. Set a host to expose it
+    # through an Ingress/HTTPRoute; tlsSecretName is then required, and the host
+    # is added to CLICKHOUSE_MCP_ALLOWED_HOSTS automatically.
+    #
+    # There is no chart-level auth: once exposed, the bearer token in
+    # observability.mcp.authToken is the only thing between the internet and
+    # the telemetry database. To put an OIDC proxy in front, add the
+    # auth-url / auth-signin annotations here.
+    host: ""
+    tlsSecretName: mcp-tls
+    annotations:
+      cert-manager.io/cluster-issuer: letsencrypt
 
   # CDK only (see values.cdk.yaml + cdk.enabled): when the users database is replicated
   # between two locations, that path is Postgres east-west (TCP), not Ingress/Gateway API.
@@ -84,6 +98,34 @@ gateway:
   keepaliveRequests: 10000
   # Gateway routes this URI prefix to kramerius-curator (RW); everything else to kramerius-public. Set "" to disable.
   curatorPathPrefix: "/search/api/admin/"
+  # Terms of use sent with every response as Link: <url>; rel="terms-of-service" (RFC 6903).
+  # Empty: no header. Example: https://www.mzk.cz/podminky-uziti
+  termsOfServiceUrl: ""
+  # Client fingerprint on every access-log row (header_names, hdr_fp, Accept*,
+  # Sec-CH-UA*, Sec-Fetch-*), for finding botnets that rotate IPs and UAs.
+  accessLog:
+    # Extra request headers to log, lower-case; stored in extra_headers (a Map).
+    # Credentials are refused. E.g. dnt, from, sec-gpc, x-ja4.
+    extraHeaders: []
+    # Proxy-added headers left out of the fingerprint; trailing * = prefix.
+    fingerprintIgnoreHeaders:
+      - host
+      - connection
+      - forwarded
+      - via
+      - x-request-id
+      - x-real-ip
+      - x-scheme
+      - x-forwarded-*
+      - x-original-*
+      - x-envoy-*
+      - traceparent
+      - tracestate
+  # Sticky routing to kramerius pods by client IP; pod IPs come from headless service DNS.
+  sessionAffinity:
+    enabled: true
+    # How often (seconds) to re-resolve pod IPs from headless service DNS.
+    refreshIntervalSeconds: 5
   proxy:
     connectTimeout: 10s
     sendTimeout: 120s
@@ -104,22 +146,17 @@ gateway:
     disk:
       emptyDirSizeLimit: 8Gi
     rules: []
-  # Client IPs or CIDRs exempt from both request rate limits and download quotas.
-  # Supports exact IPs ("1.2.3.4") and CIDR notation ("10.0.0.0/8").
-  rateLimitWhitelist: []
-  # Longest pathPrefix wins. One counter bucket per client IP + matched pathPrefix + time window.
-  rateLimits:
-    - pathPrefix: "/"
-      maxRequests: 600
-      windowSeconds: 60
-  # Download quota per client IP + matched pathPrefix + window. lua_shared_dict gateway_dl.
-  # Pre-check uses upstream Content-Length when present; final accounting uses body_bytes_sent (200/206 only).
-  # Chunked responses without Content-Length are counted only in log phase (may slightly exceed max for one response).
-  # Set downloadLimits: [] to disable.
-  downloadLimits:
-    - pathPrefix: "/"
-      maxBytes: 5368709120
-      windowSeconds: 3600
+  # Duration of a ban added without one, in the UI or via Slack: 30m, 24h, 7d
+  # or "permanent". Expiring by default is deliberate — a ban issued during an
+  # incident is exactly the one that should end on its own. Bans stored before
+  # expiry existed have none and stay permanent.
+  bans:
+    defaultTtl: 24h
+  # Rate-limit rules, download quotas and bans are runtime state in Redis
+  # (gw:state), managed through the gateway management client — not values.
+  # The former rateLimits / downloadLimits / rateLimitWhitelist keys were never
+  # read by anything; setting them now fails the render instead of silently
+  # doing nothing.
   # OpenResty replica count; keep at 1 (shared lua_shared_dict counters).
   replicas: 1
   # Optional informational line in 429 bodies (chart templates may reference error429Info).
@@ -219,6 +256,43 @@ adminClient:
       memory: "64Mi"
 
 # ---------------------------------------------------------------------------
+# kramerius-agents: MCP server and agent documents, routed by the gateway on the
+# API host (/mcp, /llms.txt, /agents/). See templates/agents/README.md.
+# ---------------------------------------------------------------------------
+agents:
+  enabled: false        # agent documents, rendered on the gateway
+  mcp:
+    enabled: true       # the MCP server (Deployment, Service, /mcp)
+  replicas: 2
+  image:
+    repository: kramerius-agents
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+    pullSecret: ""
+  libraryName: ""
+  publicUrl: ""         # empty: https://<networking.api.host>
+  krameriusApiUrl: ""   # empty: <publicUrl>/search/api/client/v7.0
+  krameriusUpstreamUrl: ""  # empty: the gateway Service inside the cluster
+  webClientUrl: ""
+  mcpAllowedOrigins: []
+  clientToken: ""       # X-Kramerius-Client-Token for gateway profiles; or existingSecret
+  existingSecret: ""
+  termsUrl: ""          # empty: gateway.termsOfServiceUrl
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 512Mi
+  render:
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        memory: 256Mi
+
+# ---------------------------------------------------------------------------
 # Timezone config (injected into all pods)
 # ---------------------------------------------------------------------------
 timezone: Europe/Prague
@@ -274,7 +348,8 @@ krameriusPublic:
     pullPolicy: Always
     pullSecret: ""
   env:
-    TOMCAT_PASSWORD: "changeme"
+    # Tomcat Manager web UI password. Required; "changeme" is rejected.
+    TOMCAT_PASSWORD: ""
   serverXml: ""
   catalinaOptsMemory: "-Xms4g -Xmx8g"
   catalinaOptsExtra: ""
@@ -297,7 +372,20 @@ krameriusPublic:
     configurationPropertiesOverride: ""
     serverXml: ""
   livenessProbe: {}
-  readinessProbe: {}
+  # Readiness only, on purpose: it takes a wedged Tomcat (GC death spiral,
+  # deadlock) out of the Service instead of feeding it traffic. A liveness probe
+  # on a JVM under GC pressure turns a slow pod into a restart loop, so add one
+  # only after watching this signal in production. /info is the cheapest API
+  # call (p50 7ms, p99 ~200ms in production) and is served by the app threads,
+  # so it fails when the app does, unlike a TCP check. Set to null to disable.
+  readinessProbe:
+    httpGet:
+      path: /search/api/client/v7.0/info
+      port: tomcat
+    initialDelaySeconds: 30
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 6
   resources:
     requests:
       cpu: "500m"
@@ -331,7 +419,8 @@ krameriusCurator:
     pullPolicy: Always
     pullSecret: ""
   env:
-    TOMCAT_PASSWORD: "changeme"
+    # Tomcat Manager web UI password. Required; "changeme" is rejected.
+    TOMCAT_PASSWORD: ""
   serverXml: ""
   catalinaOptsMemory: "-Xms4g -Xmx8g"
   catalinaOptsExtra: ""
@@ -345,7 +434,20 @@ krameriusCurator:
     configurationPropertiesOverride: ""
     serverXml: ""
   livenessProbe: {}
-  readinessProbe: {}
+  # Readiness only, on purpose: it takes a wedged Tomcat (GC death spiral,
+  # deadlock) out of the Service instead of feeding it traffic. A liveness probe
+  # on a JVM under GC pressure turns a slow pod into a restart loop, so add one
+  # only after watching this signal in production. /info is the cheapest API
+  # call (p50 7ms, p99 ~200ms in production) and is served by the app threads,
+  # so it fails when the app does, unlike a TCP check. Set to null to disable.
+  readinessProbe:
+    httpGet:
+      path: /search/api/client/v7.0/info
+      port: tomcat
+    initialDelaySeconds: 30
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 6
   resources:
     requests:
       cpu: "250m"
@@ -456,6 +558,21 @@ workersDefaults:
       auth: ""
       socketFactoryPort: ""
       socketFactoryClass: ""
+
+  # Default requests/limits for every worker group; a group's own `resources`
+  # overrides them key by key. Workers must never run unbounded: a reindex that
+  # grows without a limit creates node memory pressure, and what the kubelet
+  # then evicts may be kramerius-public. The memory limit must exceed max heap
+  # (-Xmx in catalinaOptsMemory) plus metaspace, code cache and native memory —
+  # allow at least 1Gi above -Xmx, or the JVM is OOM-killed at exactly the
+  # moment it is working hardest.
+  resources:
+    requests:
+      cpu: 250m
+      memory: 640Mi
+    limits:
+      cpu: 1500m
+      memory: 3Gi
 
   # Tomcat logs (PVC) configuration for all worker StatefulSets.
   # Each worker StatefulSet still creates its own per-replica volumeClaimTemplates.
@@ -879,6 +996,10 @@ convert:
 observability:
   enabled: false
 
+  # Free-form deployment label emitted as the deployment.environment resource
+  # attribute on JVM telemetry (e.g. "prod", "test"). Empty = not emitted.
+  environment: ""
+
   vector:
     image:
       repository: timberio/vector
@@ -886,6 +1007,9 @@ observability:
       pullPolicy: IfNotPresent
       pullSecret: ""
     pipeline: ""
+    # emptyDir shared by openresty and the vector sidecar for the access log.
+    gatewayLogs:
+      size: "256Mi"
     geoip:
       # Image for the GeoIP database downloader (geoip-init Job and geoip-updater CronJob).
       image:
@@ -908,10 +1032,18 @@ observability:
         size: ""
 
   clickhouse:
-    # Required when observability.enabled=true.
-    # Generate password: openssl rand -hex 32
+    # Admin credentials used by ClickHouse and every client in the stack
+    # (HyperDX, Vector, the OTEL collector, the maintenance Job), all through
+    # one Secret. Required when observability.enabled=true unless existingSecret
+    # is set. Generate password: openssl rand -hex 32
     user: ""
     password: ""
+    # Secret with keys CLICKHOUSE_USER and CLICKHOUSE_PASSWORD, managed outside
+    # the chart. When set, user/password above are ignored. Prefer it in
+    # production: a chart-rendered Secret still lands, base64-encoded, in the
+    # last-applied-configuration annotation. After rotating it, restart the
+    # consumers — the chart cannot see its content to roll them.
+    existingSecret: ""
     image:
       repository: clickhouse/clickhouse-server
       tag: "25.4-alpine"
@@ -920,7 +1052,54 @@ observability:
     storage:
       storageClass: ""
       size: 256Gi
+    # Fallback retention for any signal not named under `retention` below.
     retentionDays: 90
+
+    # Per-signal retention in days. One number is wrong in both directions once
+    # logs and metrics are collected: 90 days of DEBUG logs is expensive, and 90
+    # days of metrics is too short to compare against last quarter.
+    # Omit a key to fall back to retentionDays; 0 is a valid explicit value.
+    retention:
+      accessLogs: 90
+      traces: 14
+      logs: 30
+      metrics: 400
+
+    # ClickHouse's own system.* log tables. The server image enables them and
+    # creates them WITHOUT a TTL, so they grow without bound, and the merges
+    # needed to maintain them dominate CPU on otherwise idle instances.
+    #
+    # Rendered into config.d/system-logs.xml. ClickHouse applies a system_log
+    # config only when it CREATES the table. Existing tables keep whatever they
+    # were created with; on the first restart after changing these values the
+    # server RENAMES each mismatched table to <name>_0 and creates a fresh one.
+    # The renamed copies keep their data, receive no writes, and are not covered
+    # by any TTL — drop them once by hand. See templates/observability/README.md.
+    systemLogs:
+      # Server log verbosity. The image default is "trace", which is what fills
+      # system.text_log. Use "trace" only while debugging the server itself.
+      level: information
+      # system.text_log duplicates the server log into a table; the container
+      # log already carries it. false renders <text_log remove="1"/>.
+      textLog: false
+      # Per-table retention in days. 0 disables the TTL for that table.
+      # textLog applies only when textLog: true above.
+      retention:
+        textLog: 3
+        traceLog: 3
+        metricLog: 7
+        asynchronousMetricLog: 7
+        latencyLog: 7
+        queryLog: 14
+        partLog: 14
+
+    # clickhouse-maintenance hook Job — runs on every install and upgrade and
+    # applies schema, views, the mcp user and retention.
+    maintenance:
+      # How long the Job waits for the tables the OTEL collector creates at
+      # startup before creating views over them. Views still missing after
+      # that are created by the next deploy.
+      tableWaitSeconds: 300
     resources:
       requests:
         cpu: "500m"
@@ -929,14 +1108,108 @@ observability:
         cpu: "4"
         memory: "16Gi"
 
+  # ---------------------------------------------------------------------------
+  # mcp-clickhouse — read-only MCP server over ClickHouse
+  # ---------------------------------------------------------------------------
+  # Exposes run_query / list_databases / list_tables over streamable HTTP at
+  # /mcp, so an MCP client (Claude Code, an IDE) can query the telemetry
+  # directly. Requires observability.enabled.
+  #
+  # Because the tool surface is generic SQL, the schema IS the tool
+  # documentation: clickhouse-maintenance creates curated v_* views, column
+  # COMMENTs and a default.schema_notes table, and list_tables returns the
+  # comments.
+  #
+  # Access is through a dedicated read-only ClickHouse user (`mcp`, role
+  # `mcp_reader`, SELECT only) created by the clickhouse-maintenance Job — not
+  # the admin account the rest of the stack uses.
+  mcp:
+    enabled: false
+    image:
+      # Docker Hub `mcp/clickhouse` publishes only `latest` and lags badly;
+      # ghcr.io carries proper version tags.
+      repository: ghcr.io/clickhouse/mcp-clickhouse
+      tag: "0.6.0"
+      pullPolicy: IfNotPresent
+      pullSecret: ""
+    # Bearer token clients send as `Authorization: Bearer <token>`.
+    # Required unless existingSecret is set. Generate: openssl rand -hex 32
+    authToken: ""
+    # Password for the read-only `mcp` ClickHouse user.
+    # Required unless existingSecret is set. Generate: openssl rand -hex 32
+    clickhousePassword: ""
+    # Secret with keys `auth-token` and `clickhouse-password`. When set, the two
+    # values above are ignored and the chart renders no Secret of its own.
+    # The clickhouse-maintenance Job sets the `mcp` user's password from this
+    # Secret on every deploy: after rotating it, sync/upgrade the release and
+    # restart the mcp-clickhouse Deployment.
+    existingSecret: ""
+    # Extra Host header values to accept.
+    #
+    # The server binds 0.0.0.0 and refuses to infer a public Host from a
+    # wildcard bind, so an explicit allowlist is mandatory — any request whose
+    # Host is not listed is rejected. The chart already emits loopback, the
+    # Service DNS names and networking.mcp.host; add anything else here.
+    # Exact ("mcp.example.com") or any-port ("mcp.example.com:*") only; there is
+    # no wildcarding of the domain part.
+    extraAllowedHosts: []
+    # IPs/CIDRs whose X-Forwarded-* headers are trusted. Only needed behind a
+    # proxy that rewrites Host; nginx-ingress passes the original Host.
+    trustedProxies: []
+    # Seconds. Also becomes max_execution_time on the mcp settings profile.
+    queryTimeout: 30
+    maxWorkers: 10
+    resources:
+      requests:
+        cpu: "50m"
+        memory: "128Mi"
+      limits:
+        cpu: "500m"
+        memory: "512Mi"
+
+  # Deterministic alerting: a CronJob runs SQL detectors over the telemetry and
+  # posts state changes (ok -> firing -> ok) to a Slack incoming webhook. Ship
+  # it with webhookUrl empty first: every evaluation still lands in
+  # default.detections, so thresholds can be tuned against a week of real data
+  # before anyone is notified. See README.md, "Detection".
+  detection:
+    enabled: false
+    schedule: "*/5 * * * *"
+    # Password of the `detector` ClickHouse user (SELECT, plus INSERT on
+    # default.detections only). Required unless existingSecret is set.
+    # Generate: openssl rand -hex 32
+    clickhousePassword: ""
+    # Slack incoming webhook. Empty = dry run: transitions are only logged.
+    webhookUrl: ""
+    # Secret with keys `clickhouse-password` and optionally `webhook-url`;
+    # overrides the two values above.
+    existingSecret: ""
+    detectors:
+      # Availability SLO burn per endpoint; both windows must burn to fire.
+      errorBudgetBurn:
+        enabled: true
+        sloTarget: 0.995
+        burnRate1h: 14.4
+        burnRate6h: 6
+        # Endpoints with fewer requests in the last hour are ignored as noise.
+        minRequests: 100
+      # Low free space on a ClickHouse disk, or one table grown too large.
+      clickhouseGrowth:
+        enabled: true
+        minFreePct: 15
+        maxTableGiB: 50
+
   hyperdx:
     image:
       repository: hyperdx/hyperdx
       tag: "latest"
       pullPolicy: IfNotPresent
       pullSecret: ""
-    # Required when observability.enabled=true. Generate: openssl rand -hex 32
+    # Required when observability.enabled=true unless existingSecret is set.
+    # Generate: openssl rand -hex 32
     apiKey: ""
+    # Secret with key HYPERDX_API_KEY; when set, apiKey above is ignored.
+    existingSecret: ""
     resources:
       requests:
         cpu: "100m"
@@ -965,6 +1238,41 @@ observability:
   otel:
     jarName: ""
     protocol: grpc
+
+    # Chart-wide signal defaults. Each per-component block below may override
+    # any subset via its own `signals:` key (deep merge, component wins).
+    signals:
+      traces:
+        enabled: true
+        # Head sampling. Keep at always_on: the collector's tail sampling is
+        # the cost control, and head-dropping a trace also drops the trace_id
+        # from its log lines.
+        sampler: parentbased_always_on
+      logs:
+        # Ships application logs to ClickHouse (otel_logs) via the collector.
+        #
+        # This is the largest volume increase available in this chart — turn it
+        # on per component rather than globally, and watch system.parts.
+        #
+        # It also only exports what the logging framework EMITS. The chart
+        # mounts `loggingProperties` (falling back to defaultLoggingProperties)
+        # over Tomcat's logging.properties, and that is the outer gate: if JUL
+        # is at INFO, nothing here produces DEBUG lines.
+        enabled: false
+        # Capture MDC / ThreadContext values as log attributes.
+        captureMdc: true
+        # Also capture code.* attributes (file, line). Costly; off by default.
+        captureSource: false
+      metrics:
+        # JVM and HTTP metrics to ClickHouse (otel_metrics_*). Cheap relative
+        # to logs and traces, and the only signal worth keeping for a year.
+        enabled: false
+        exportIntervalMs: 60000
+        # Heap, GC pause, threads, class loading, CPU.
+        runtime: true
+        # JFR-derived metrics (allocation rate, lock contention). Extra
+        # overhead; leave off unless chasing an allocation problem.
+        runtimeJfr: false
     collector:
       enabled: false
       replicas: 1
@@ -985,6 +1293,37 @@ observability:
       expectedNewTracesPerSec: 1000
       latencyThresholdMs: 1000
       probabilisticPercentage: 10
+      # Pre-sampling span aggregates (spanmetrics connector).
+      #
+      # tail_sampling above keeps all errors, all slow traces and a small
+      # percentage of the rest. That is right for triage and fatal for
+      # counting: "how many storage reads per request" over a 10% sample
+      # answers a different question, and an SQL client has no way to know it
+      # is being lied to.
+      #
+      # This connector runs on a pipeline with NO sampler, so it sees 100% of
+      # spans and emits exact call counts and latency histograms into
+      # otel_metrics_sum / otel_metrics_histogram as
+      # traces.span.metrics.calls and traces.span.metrics.duration
+      # (duration is in MILLISECONDS; otel_traces.Duration is nanoseconds).
+      #
+      # Count from these, never from otel_traces. Enabling this is also what
+      # makes retention.traces: 14 a safe trade — the exact aggregates survive
+      # at retention.metrics while raw spans expire.
+      spanMetrics:
+        enabled: true
+        # Latency histogram bucket bounds.
+        histogramBuckets: ["10ms", "50ms", "100ms", "500ms", "1s", "5s", "15s", "60s"]
+        # Span attributes promoted to metric dimensions, on top of the
+        # connector's own service.name / span.name / span.kind / status.code.
+        # Each added dimension multiplies series cardinality — do not add
+        # anything unbounded such as a URL or a PID.
+        dimensions:
+          - http.route
+          - http.request.method
+          - http.response.status_code
+        # How often aggregated metrics are emitted.
+        flushInterval: 30s
       config: ""
     krameriusPublic:
       enabled: false
@@ -1017,6 +1356,10 @@ auth:
 solrConfig:
   # URL for Solr search collection (goes to `solrSearchHost`).
   search: ""
+  # Optional search collection URL for kramerius-public only (its `solrSearchHost`), e.g. a
+  # filtering proxy in front of Solr for the public search API. Curator and workers keep
+  # `search`, so indexing does not go through it. Empty: public uses `search` too.
+  publicSearch: ""
   # When true, sets `solrSearch.useCompositeId=true`.
   searchUseComposite: true
   # URL for Solr processing (goes to `solrProcessingHost`).

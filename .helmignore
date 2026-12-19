@@ -6,6 +6,7 @@ docs/
 dev/
 files/*/README.md
 scripts/
+ci/
 templates/*/README.md
 templates/*/*.example
 templates/*/values.part*.yaml

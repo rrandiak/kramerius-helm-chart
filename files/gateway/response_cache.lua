@@ -78,6 +78,12 @@ local function schedule_memory_fetch(rule)
   }
 end
 
+-- Rules are shared (cached for everyone) only when marked so; by default a
+-- per-user request (see $gw_per_user in nginx.conf) neither reads nor fills them.
+local function is_cacheable_for_caller(rule)
+  return rule.shared or ngx.var.gw_per_user ~= "1"
+end
+
 local _M = {}
 
 function _M.on_access()
@@ -96,6 +102,10 @@ function _M.on_access()
     local fake = { pathTemplates = rule.pathTemplates }
     local matched, _tok = common.pick_rule(uri, { fake })
     if matched then
+      if not is_cacheable_for_caller(rule) then
+        return
+      end
+
       local ct = rule.cacheType or "proxy_cache"
       if ct == "lua_shared_dict" then
         try_memory_hit(rule)

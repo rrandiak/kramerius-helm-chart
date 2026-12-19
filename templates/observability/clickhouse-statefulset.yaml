@@ -32,11 +32,18 @@ spec:
         - name: clickhouse
           image: {{ (default "clickhouse/clickhouse-server" ($c.image | default dict).repository) }}:{{ (default "25.4-alpine" ($c.image | default dict).tag) }}
           imagePullPolicy: {{ default "IfNotPresent" (($c.image | default dict).pullPolicy) }}
+          envFrom:
+            - secretRef:
+                name: {{ include "kramerius.observability.clickhouseSecretName" . }}
+          {{- if eq (include "kramerius.observability.mcpEnabled" .) "true" }}
           env:
-            - name: CLICKHOUSE_USER
-              value: {{ $c.user | default "" | quote }}
-            - name: CLICKHOUSE_PASSWORD
-              value: {{ $c.password | default "" | quote }}
+            # Required for the CREATE ROLE / CREATE USER / GRANT statements that
+            # clickhouse-maintenance runs to provision the read-only `mcp` account.
+            # Note the name: the image entrypoint reads CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT
+            # and writes it into <access_management> for CLICKHOUSE_USER.
+            - name: CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT
+              value: "1"
+          {{- end }}
           ports:
             - containerPort: 8123
               name: http
@@ -52,6 +59,10 @@ spec:
             - name: clickhouse-net-config
               mountPath: /etc/clickhouse-server/config.d/logger.xml
               subPath: logger.xml
+              readOnly: true
+            - name: clickhouse-net-config
+              mountPath: /etc/clickhouse-server/config.d/system-logs.xml
+              subPath: system-logs.xml
               readOnly: true
           resources:
             {{- toYaml ($c.resources | default dict) | nindent 12 }}

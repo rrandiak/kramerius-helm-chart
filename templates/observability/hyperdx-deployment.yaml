@@ -25,6 +25,8 @@ spec:
       labels:
         app.kubernetes.io/name: {{ include "kramerius.observability.hyperdxName" . }}
         app.kubernetes.io/component: observability
+      annotations:
+        checksum/hyperdx-credentials: {{ include "kramerius.checksum.hyperdxPod" . | quote }}
     spec:
       {{- if (($h.image | default dict).pullSecret) }}
       imagePullSecrets:
@@ -37,6 +39,11 @@ spec:
           ports:
             - containerPort: 8080
               name: http
+          envFrom:
+            - secretRef:
+                name: {{ include "kramerius.observability.clickhouseSecretName" . }}
+            - secretRef:
+                name: {{ include "kramerius.observability.hyperdxSecretName" . }}
           env:
             - name: MONGO_URI
               value: {{ printf "mongodb://mongodb.%s.svc.cluster.local:27017/hyperdx" $ns | quote }}
@@ -44,16 +51,10 @@ spec:
               value: {{ printf "%s.%s.svc.cluster.local" (include "kramerius.observability.clickhouseName" .) $ns | quote }}
             - name: CLICKHOUSE_PORT
               value: "9000"
-            - name: CLICKHOUSE_USER
-              value: {{ ((.Values.observability | default dict).clickhouse | default dict).user | default "" | quote }}
-            - name: CLICKHOUSE_PASSWORD
-              value: {{ ((.Values.observability | default dict).clickhouse | default dict).password | default "" | quote }}
             - name: CLICKHOUSE_DB
               value: "default"
             - name: CLICKHOUSE_PROTOCOL
               value: "native"
-            - name: HYPERDX_API_KEY
-              value: {{ $h.apiKey | default "" | quote }}
             - name: FRONTEND_URL
               value: {{ $frontendUrl | quote }}
             - name: NEXT_PUBLIC_SERVER_URL

@@ -68,7 +68,26 @@ gateway:
   curatorPathPrefix: "/search/api/admin/"
 ```
 
+**kramerius-agents** — with `agents.enabled`, the MCP endpoint and the agent documents (`/mcp`, `/llms.txt`, `/agents/`, `/openapi.json` and the two `openapi.json`/`swagger.json` paths agents guess under `/search/api/client/v7.0/`) go to the `kramerius-agents` Service instead, through the same rate limits and access logs. See [`../agents/README.md`](../agents/README.md).
+
 **Virtual host routing** — process-manager, gateway-management-client, and hyperdx each receive traffic forwarded by the Ingress/Gateway API controller based on `Host` header. Authentication for these backends is configured via ingress controller annotations in the respective `ingress.*` or `gatewayApi.*` values — the gateway itself applies only rate limiting on the main API host.
+
+### Terms of Service Link
+
+```yaml
+gateway:
+  termsOfServiceUrl: "https://www.mzk.cz/podminky-uziti"
+```
+
+When set, every response on the API host carries
+`Link: <https://www.mzk.cz/podminky-uziti>; rel="terms-of-service"` ([RFC 6903](https://www.rfc-editor.org/rfc/rfc6903)):
+proxied, cached and gateway-generated ones (429, 502, 504) alike. API clients never
+see the web client's consent dialog; the header tells them which terms apply. It is
+added in the server-level `header_filter_by_lua_block`, not with `add_header`, which a
+location with its own `add_header` (the `proxy_cache` locations) would drop. A Link
+header from the upstream stays, and the same value is not added twice
+(kramerius-agents sends it too). The URL must be http(s) without spaces, quotes or
+angle brackets; anything else fails the render. Empty (default): no header.
 
 ### Response Caching
 
@@ -89,7 +108,11 @@ For each request:
 1. Caching is skipped unless `gateway.caching.enabled=true`.
 2. Request method must be in `gateway.caching.methods` (default `GET`, `HEAD`).
 3. First matching rule by `pathTemplates` wins.
-4. Backend behavior depends on `cacheType`:
+4. A per-user request — one carrying `Authorization` or `CDK-TOKEN-PARAMETERS`,
+   from which Kramerius resolves the user and their licences — skips the rule
+   entirely unless the rule has `shared: true`. The cache key holds no user, so
+   without this one caller's response would be served to the next.
+5. Backend behavior depends on `cacheType`:
    - `lua_shared_dict`: try memory hit; on miss, response may be stored in body filter.
    - `proxy_cache`: request is internally rerouted to generated `@gw_cache_*`
      location with nginx `proxy_cache`.
@@ -106,6 +129,7 @@ For each request:
 | `gateway.caching.rules[].minHits` | Minimum hits before storing response |
 | `gateway.caching.rules[].ttl` | Cache TTL in seconds |
 | `gateway.caching.rules[].cacheType` | `proxy_cache` or `lua_shared_dict` |
+| `gateway.caching.rules[].shared` | `true`: one cache for every caller, logged in or not. Default `false`: per-user requests bypass the rule |
 
 #### Example
 
@@ -190,7 +214,7 @@ Each user entry has a name and at least one identifying attribute:
 |---|---|
 | `ip` | IP address or CIDR the request must originate from. Resolved from `X-Forwarded-For` against `trustedProxyCidrs`. |
 | `headers` | Map of header name → expected value. All specified headers must be present with the given values. |
-| `username` | Resolved username from the bearer token. Requires `userResolution.enabled: true`. |
+| `username` | Resolved username from the bearer token. Requires `userResolution.enabled: true`. The lookup is a blocking HTTP call to Kramerius per uncached token (worst case `dnsTimeoutMs × dnsRetrans` plus `socketTimeoutMs`), so the gateway makes it only while at least one profile has a `username`; saving such a profile with `userResolution` off shows a warning in the management UI. |
 
 Multiple attributes on one entry are combined with AND — the request must match all specified attributes.
 
@@ -218,9 +242,9 @@ gateway:
 Management API operations:
 - **Rules**: create/update/delete rules with endpoint groups, user definitions, and limits
 - **Peak hours**: set the global peak hours window
-- **Bans**: list active bans; ban an IP or CIDR with a reason; unban by IP or CIDR
+- **Bans**: list active bans; ban an IP or CIDR with a reason and a duration (`30m`, `24h`, `7d` or `permanent`; default `gateway.bans.defaultTtl`, 24h); unban by IP or CIDR
 
-Ban entries stored in Redis are objects with `target`, `reason`, and `banned_at` fields. The gateway rejects all requests from banned IPs before rule evaluation.
+Ban entries stored in Redis are objects with `target`, `reason`, `banned_at` and `expires_at` (ISO 8601 UTC; absent = permanent, which is what every ban created before expiry existed keeps). The gateway rejects all requests from banned IPs before rule evaluation, and applies expiry itself each time it polls Redis — a ban ends at most `pollIntervalSeconds` after its `expires_at`, whether or not the management client is running. The client moves expired bans to the "previously banned" list (`removed_by: expiry`) on its next save. An `expires_at` the gateway cannot parse keeps the ban in force and logs a warning.
 
 ### Management Client
 
@@ -228,7 +252,7 @@ The management client is a Bottle service (`Service` **gateway-management-client
 
 **Dashboard (session cookie after `/gateway/auth`)** — `GET /gateway`: edit peak windows, rules, users, and bans.
 
-**Slack**: create a slash command (e.g. `/kramerius`) with Request URL `https://<host>/slack/commands` (reachable from Slack). Set `gateway.managementClient.slack.signingSecret` to the Slack app’s signing secret. Users can run `ban 1.2.3.4 spamming`, `unban 1.2.3.4`, `bans`, `limits`, `peak`, `help` in the slash command text.
+**Slack**: create a slash command (e.g. `/kramerius`) with Request URL `https://<host>/slack/commands` (reachable from Slack). Set `gateway.managementClient.slack.signingSecret` to the Slack app’s signing secret. Users can run `ban 1.2.3.4 spamming` (default duration), `ban 1.2.3.4 7d spamming`, `ban 1.2.3.4 permanent spamming`, `unban 1.2.3.4`, `bans`, `limits`, `peak`, `help` in the slash command text.
 
 ```yaml
 gateway:
@@ -324,6 +348,29 @@ gateway:
     - 192.168.0.0/16
 ```
 
+### Access Log Fingerprint
+
+Every access-log row carries the client's header fingerprint (`header_names`,
+`hdr_fp`, `Accept*`, `Sec-CH-UA*`, `Sec-Fetch-*`, `X-Forwarded-For`, whether a
+cookie was sent), computed in the access phase by
+`gateway_common.set_header_fingerprint`, so rejected requests have it too. What
+it is for and how to query it: [`../observability/README.md`](../observability/README.md#finding-botnets).
+
+```yaml
+gateway:
+  accessLog:
+    extraHeaders: [dnt, from, sec-gpc]   # logged into extra_headers (a Map)
+    fingerprintIgnoreHeaders:            # headers your ingress adds; trailing * = prefix
+      - host
+      - x-forwarded-*
+      # ...see values.yaml for the default list
+```
+
+| Key | Default | Description |
+|---|---|---|
+| `gateway.accessLog.extraHeaders` | `[]` | More request headers to log. Names are lower-cased; `authorization`, `proxy-authorization`, `cookie`, `cdk-token-parameters` and `x-kramerius-client-token` fail the render |
+| `gateway.accessLog.fingerprintIgnoreHeaders` | ingress and tracing headers | Left out of `header_names` and `hdr_fp`. If your ingress or load balancer adds other headers, add them, or every client's fingerprint includes them |
+
 ### CDK reader IPs
 
 Readers who come through Kramerius CDK all connect from the CDK server, so without help they share one rate-limit identity (usually a profile such as "Internal Network"). CDK forwards each reader's address in the `CDK-TOKEN-PARAMETERS` header as `…|header_ip_address=<ip>|…`; the gateway uses that address for rate limiting instead.
@@ -379,7 +426,7 @@ Memory is dominated by Lua shared dict allocations (`rateLimit` 32 MB + `downloa
 - Rollouts are zero-downtime: RollingUpdate with `maxSurge: 1, maxUnavailable: 0`, a TCP readiness probe, a 5 s `preStop` delay, and graceful nginx shutdown (`QUIT`), so in-flight requests finish. Vector keeps no shared state: its checkpoints are on a per-pod `emptyDir`, its sink buffer is in memory, and the `vector-data` PVC (GeoIP files only) is mounted read-only. Old and new pods can therefore overlap safely.
 - Vector is restarted inside its container when it exits, so a Vector failure never makes the gateway pod NotReady. Look for `vector exited with code` in the `vector` container log; the container restart count stays 0.
 - Charts up to 1.3.3 kept a disk buffer on the shared PVC; two overlapping pods corrupted it (Vector panics with `skipping more than 2^64 events`). On those versions restart the gateway by scaling to 0 and back to 1, never with `kubectl rollout restart`. Recovery: scale to 0, delete `buffer/` on the PVC, scale to 1. After upgrading to 1.3.4 the leftover `buffer/` and `nginx_access/` directories on the PVC are unused and can be deleted.
-- Rate and download counters reset on pod restart (in-memory Lua shared dicts). Limit configurations and bans survive restarts via Redis RDB snapshots.
+- Rate and download counters reset on pod restart (in-memory Lua shared dicts). Limit configurations and bans survive restarts via Redis AOF persistence (`appendfsync everysec`: at most about a second of changes lost on an unclean stop).
 - All access control rules are managed via the management client and API — never through `helm upgrade`. Adding, changing, or removing a rule does not require a redeployment.
 - The `curatorPathPrefix` must match the path prefix known to the Kramerius Curator application. Changing it requires redeployment of both gateway and curator.
 - `keepaliveRequests: 10000` caps memory growth in long-lived Lua contexts on busy connections.

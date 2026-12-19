@@ -57,4 +57,18 @@ Call from ingress.yaml / gatewayapi.yaml after confirming that mode’s resource
 {{- if not (($hx.host | default "") | trim) -}}{{- fail "networking.hyperdx.host is required when observability.enabled is true" -}}{{- end -}}
 {{- if not (($hx.tlsSecretName | default "") | trim) -}}{{- fail "networking.hyperdx.tlsSecretName is required when observability.enabled is true" -}}{{- end -}}
 {{- end -}}
+{{- if eq (include "kramerius.networking.mcpExposed" .) "true" -}}
+{{- if not ((($net.mcp | default dict).tlsSecretName | default "") | trim) -}}{{- fail "networking.mcp.tlsSecretName is required when networking.mcp.host is set" -}}{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+mcp-clickhouse is reachable from outside the cluster only when networking.mcp.host
+is set. ClusterIP-only is the default because the bearer token is the sole
+protection on an exposed endpoint; expose it deliberately, ideally behind an
+OIDC proxy configured through networking.mcp.annotations.
+*/}}
+{{- define "kramerius.networking.mcpExposed" -}}
+{{- $host := (((.Values.networking | default dict).mcp | default dict).host | default "") | trim -}}
+{{- and (eq (include "kramerius.observability.mcpEnabled" .) "true") (ne $host "") | toString -}}
 {{- end }}

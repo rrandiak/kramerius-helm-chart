@@ -50,6 +50,11 @@ networking:
     annotations:
       cert-manager.io/cluster-issuer: letsencrypt
       nginx.ingress.kubernetes.io/real-ip-header: X-Forwarded-For
+  mcp:
+    host: "mcp.k7.example.com"
+    tlsSecretName: mcp-tls
+    annotations:
+      cert-manager.io/cluster-issuer: letsencrypt
 
 gateway:
   image:
@@ -68,6 +73,7 @@ gateway:
     downloadQuota: 64m
   clientMaxBodySize: 512m
   curatorPathPrefix: "/search/api/admin/"
+  termsOfServiceUrl: "https://www.example.org/terms-of-use"
   proxy:
     connectTimeout: 10s
     sendTimeout: 120s
@@ -179,6 +185,24 @@ adminClient:
     limits:
       cpu: "50m"
       memory: "64Mi"
+
+agents:
+  enabled: true
+  replicas: 2
+  image:
+    repository: registry.example.com/kramerius-agents
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+    pullSecret: "registry-pull-secret"
+  libraryName: "Example Library"
+  webClientUrl: "https://www.example.org/library"
+  mcpAllowedOrigins: []
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 512Mi
 
 krameriusCommon:
   client: "https://ceskadigitalniknihovna.cz/"
@@ -524,6 +548,7 @@ storages:
 # ---------------------------------------------------------------------------
 observability:
   enabled: true
+  environment: "prod"
 
   vector:
     image:
@@ -561,7 +586,28 @@ observability:
     storage:
       storageClass: fast-ssd
       size: 256Gi
+    # Fallback for any signal not named under `retention`.
     retentionDays: 90
+    retention:
+      accessLogs: 90
+      traces: 14
+      logs: 30
+      metrics: 400
+    # ClickHouse's own system.* log tables (config.d/system-logs.xml).
+    systemLogs:
+      level: information
+      textLog: false
+      retention:
+        textLog: 3
+        traceLog: 3
+        metricLog: 7
+        asynchronousMetricLog: 7
+        latencyLog: 7
+        queryLog: 14
+        partLog: 14
+    # clickhouse-maintenance hook Job (schema, views, mcp user, retention).
+    maintenance:
+      tableWaitSeconds: 300
     resources:
       requests:
         cpu: "500m"
@@ -569,6 +615,30 @@ observability:
       limits:
         cpu: "4"
         memory: "16Gi"
+
+  # Read-only MCP server over ClickHouse. Requires networking.mcp.host.
+  mcp:
+    enabled: true
+    image:
+      repository: ghcr.io/clickhouse/mcp-clickhouse
+      tag: "0.6.0"
+      pullPolicy: IfNotPresent
+      pullSecret: "registry-pull-secret"
+    # Both required unless existingSecret is set. Generate: openssl rand -hex 32
+    authToken: ""
+    clickhousePassword: ""
+    existingSecret: ""
+    extraAllowedHosts: []
+    trustedProxies: []
+    queryTimeout: 30
+    maxWorkers: 10
+    resources:
+      requests:
+        cpu: "50m"
+        memory: "128Mi"
+      limits:
+        cpu: "500m"
+        memory: "512Mi"
 
   hyperdx:
     image:
@@ -578,7 +648,6 @@ observability:
       pullSecret: "registry-pull-secret"
     # Required when observability.enabled=true. Generate: openssl rand -hex 32
     apiKey: ""
-    clickhousePassword: ""
     resources:
       requests:
         cpu: "100m"
@@ -608,6 +677,21 @@ observability:
     # JAR filename on the storages.javaagents PVC (mounted as a per-app javaagent when enabled per-component).
     jarName: "opentelemetry-javaagent.jar"
     protocol: grpc
+    signals:
+      traces:
+        enabled: true
+        sampler: parentbased_always_on
+      logs:
+        # Largest volume increase available here. On for the public instance
+        # only; raise per component deliberately.
+        enabled: false
+        captureMdc: true
+        captureSource: false
+      metrics:
+        enabled: true
+        exportIntervalMs: 60000
+        runtime: true
+        runtimeJfr: false
     collector:
       enabled: true
       replicas: 1
@@ -628,11 +712,46 @@ observability:
       expectedNewTracesPerSec: 1000
       latencyThresholdMs: 1000
       probabilisticPercentage: 10
+      # Pre-sampling span aggregates (spanmetrics connector).
+      #
+      # tail_sampling above keeps all errors, all slow traces and a small
+      # percentage of the rest. That is right for triage and fatal for
+      # counting: "how many storage reads per request" over a 10% sample
+      # answers a different question, and an SQL client has no way to know it
+      # is being lied to.
+      #
+      # This connector runs on a pipeline with NO sampler, so it sees 100% of
+      # spans and emits exact call counts and latency histograms into
+      # otel_metrics_sum / otel_metrics_histogram as
+      # traces.span.metrics.calls and traces.span.metrics.duration
+      # (duration is in MILLISECONDS; otel_traces.Duration is nanoseconds).
+      #
+      # Count from these, never from otel_traces. Enabling this is also what
+      # makes retention.traces: 14 a safe trade — the exact aggregates survive
+      # at retention.metrics while raw spans expire.
+      spanMetrics:
+        enabled: true
+        # Latency histogram bucket bounds.
+        histogramBuckets: ["10ms", "50ms", "100ms", "500ms", "1s", "5s", "15s", "60s"]
+        # Span attributes promoted to metric dimensions, on top of the
+        # connector's own service.name / span.name / span.kind / status.code.
+        # Each added dimension multiplies series cardinality — do not add
+        # anything unbounded such as a URL or a PID.
+        dimensions:
+          - http.route
+          - http.request.method
+          - http.response.status_code
+        # How often aggregated metrics are emitted.
+        flushInterval: 30s
       # Custom collector config (overrides the chart default tail-sampling config).
       config: ""
     krameriusPublic:
       enabled: true
       includeMethods: []
+      # Per-component override of otel.signals (deep merge, component wins).
+      signals:
+        logs:
+          enabled: true
     krameriusCurator:
       enabled: true
       includeMethods: []

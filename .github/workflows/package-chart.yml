@@ -1,30 +1,60 @@
 name: Package and Publish Helm Chart
 
+# `check` gates every push and pull request; `package` publishes only from main,
+# only after `check` passes, and only when Chart.yaml carries a new version.
+
 permissions:
   contents: write
 
 on:
   push:
     branches: [main]
+  pull_request:
 
 jobs:
-  package:
+  check:
     runs-on: ubuntu-latest
 
     steps:
     - name: Checkout repo
-      uses: actions/checkout@v3
+      uses: actions/checkout@v4
 
     - name: Set up Helm
-      uses: azure/setup-helm@v3
+      uses: azure/setup-helm@v4
       with:
-        version: v3.12.0
+        # The version ArgoCD v3.0.3 renders with; keep in step with the cluster.
+        version: v3.17.1
+
+    - name: Install check tools
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y luajit python3-yaml
+
+    - name: make check
+      run: make check
+
+  package:
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout repo
+      uses: actions/checkout@v4
+
+    - name: Set up Helm
+      uses: azure/setup-helm@v4
+      with:
+        version: v3.17.1
 
     - name: Checkout gh-pages branch
-      uses: actions/checkout@v3
+      uses: actions/checkout@v4
       with:
         ref: gh-pages
         path: gh-pages
+
+    - name: Refuse to overwrite a published version
+      run: ci/version-unpublished.sh gh-pages/index.yaml
 
     - name: Package Helm chart and merge with existing packages
       run: |

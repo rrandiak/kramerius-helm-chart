@@ -23,8 +23,9 @@ krameriusPublic:
     pullSecret: ""
 
   env:
-    # Tomcat Manager web UI password. Change before deploying to production.
-    TOMCAT_PASSWORD: "changeme"
+    # Tomcat Manager web UI password. Required: the render fails when it is
+    # empty or the old "changeme" default.
+    TOMCAT_PASSWORD: ""
   # Base JVM memory flags. Allocate at least 4 GiB heap for production workloads.
   catalinaOptsMemory: "-Xms4g -Xmx8g"
   # Extra JVM flags appended after memory, javaagents, and OTEL flags.
@@ -73,9 +74,20 @@ krameriusPublic:
   # Leave empty ({}) to use the chart default (HTTP GET on /search/api/client/v7.0/info).
   livenessProbe: {}
 
-  # Kubernetes readiness probe definition.
-  # Leave empty ({}) to use the chart default.
-  readinessProbe: {}
+  # Readiness only, on purpose: it takes a wedged Tomcat (GC death spiral,
+  # deadlock) out of the Service instead of feeding it traffic. A liveness probe
+  # on a JVM under GC pressure turns a slow pod into a restart loop, so add one
+  # only after watching this signal in production. /info is the cheapest API
+  # call (p50 7ms, p99 ~200ms in production) and is served by the app threads,
+  # so it fails when the app does, unlike a TCP check. Set to null to disable.
+  readinessProbe:
+    httpGet:
+      path: /search/api/client/v7.0/info
+      port: tomcat
+    initialDelaySeconds: 30
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 6
 
   resources:
     requests:

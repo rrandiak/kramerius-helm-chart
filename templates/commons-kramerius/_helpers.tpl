@@ -84,6 +84,7 @@ Feature sections (Akubra, Solr, Keycloak, …) live in their feature directories
 {{- $includeKrameriusJdbc := .includeKrameriusJdbc | default false }}
 {{- $includeProcessManagerHost := .includeProcessManagerHost | default false }}
 {{- $includeKeycloak := .includeKeycloak | default false }}
+{{- $public := .public | default false }}
 {{- $appPart := include "kramerius.configurationProperties.commonsKrameriusSection" $root | trim }}
 {{- $krameriusJdbcPart := "" }}
 {{- if $includeKrameriusJdbc }}
@@ -102,7 +103,7 @@ Feature sections (Akubra, Solr, Keycloak, …) live in their feature directories
 {{- $parts := compact (list
   $appPart
   (include "kramerius.configurationProperties.akubraSection" $root)
-  (include "kramerius.configurationProperties.solrSection" $root)
+  (include "kramerius.configurationProperties.solrSection" (dict "root" $root "public" $public))
   (include "kramerius.configurationProperties.lockServerSection" $root)
   $keycloakPart
   $krameriusJdbcPart
@@ -115,7 +116,8 @@ Feature sections (Akubra, Solr, Keycloak, …) live in their feature directories
 
 {{/*
 Dict: root, extra, includeKrameriusJdbc, includeProcessManagerHost, includeKeycloak,
-      includeCdk (when true and Values.cdk.enabled, append kramerius.cdk.configurationProperties.part).
+      includeCdk (when true and Values.cdk.enabled, append kramerius.cdk.configurationProperties.part),
+      public (kramerius-public: solrSearchHost from solrConfig.publicSearch when set).
 Global shadow: Values.shadow.configurationPropertiesExtra (appended last).
 */}}
 {{- define "kramerius.configurationProperties.merged" -}}
@@ -130,6 +132,7 @@ Global shadow: Values.shadow.configurationPropertiesExtra (appended last).
   "includeKrameriusJdbc" $includeKrameriusJdbc
   "includeProcessManagerHost" $includeProcessManagerHost
   "includeKeycloak" $includeKeycloak
+  "public" (.public | default false)
 ) | trim }}
 {{- $body := "" }}
 {{- if and $base $extra }}

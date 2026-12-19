@@ -108,7 +108,7 @@ spec:
             - name: CATALINA_OPTS
               value: {{ if ($group.catalinaOptsOverride | default "") | trim }}{{ $group.catalinaOptsOverride | trim | quote }}{{ else }}{{ include "kramerius.mergeCatalinaOpts" (dict "root" $root "memory" ($group.catalinaOptsMemory | default "") "javaagents" $workerJavaagents "extra" ($group.catalinaOptsExtra | default "") "otelComp" dict "globalShadow" ((($root.Values.shadow | default dict).catalinaOpts) | default "")) | quote }}{{ end }}
             {{- /* OTel goes to JAVA_TOOL_OPTIONS, not CATALINA_OPTS: plugin jobs run in child JVMs that the worker starts with plain `java`, which ignores CATALINA_OPTS but inherits the environment. */}}
-            {{- $otelOpts := include "kramerius.otelJvmOpts" (dict "root" $root "compOtel" (default $otelDefaults ($group.otel | default dict)) "serviceName" (printf "worker-%s" $group.name)) | trim | replace "\"" "" }}
+            {{- $otelOpts := include "kramerius.otelJvmOpts" (dict "root" $root "compOtel" (default $otelDefaults ($group.otel | default dict)) "serviceName" (printf "worker-%s" $group.name) "serviceVersion" ($groupImg.tag | default $defaultImg.tag | default "")) | trim | replace "\"" "" }}
             {{- if $otelOpts }}
             - name: JAVA_TOOL_OPTIONS
               value: {{ $otelOpts | quote }}
@@ -171,7 +171,7 @@ spec:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           resources:
-            {{- toYaml $group.resources | nindent 12 }}
+            {{- toYaml (mergeOverwrite (deepCopy ($workersDefaults.resources | default dict)) (deepCopy ($group.resources | default dict))) | nindent 12 }}
       volumes:
         - name: worker-config-dir
           emptyDir: {}

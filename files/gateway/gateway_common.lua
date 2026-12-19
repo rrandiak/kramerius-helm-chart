@@ -12,6 +12,141 @@ function _M.client_ip()
   return ngx.var.remote_addr or "unknown"
 end
 
+-- Populate $trace_id (logged) and $traceparent (sent upstream) from one read.
+--
+-- $request_id is already 16 random bytes hex-encoded, which is exactly the
+-- shape of a W3C trace-id, so nothing new needs generating here; the parent
+-- span-id is its first 8 bytes. nginx's `map` cannot take a substring, which is
+-- why this lives in Lua rather than in nginx.conf.
+--
+-- The OTEL javaagent's default propagator adopts the traceparent as the parent
+-- of the spans it emits, so otel_traces.TraceId equals the trace_id logged
+-- here. That equality is what makes nginx_access_logs joinable to otel_traces
+-- and otel_logs, so it has to hold exactly.
+--
+-- Hence $trace_id rather than logging $request_id directly. nginx only caches a
+-- variable it has INDEXED — i.e. one that appears in a directive — and
+-- $request_id's getter mints fresh random bytes on every uncached read. Reading
+-- it once here and writing the result to a `set` variable makes the header and
+-- the log line provably the same value, instead of depending on $request_id
+-- staying in the log_format.
+--
+-- The sampled flag is 01 on purpose: head sampling stays always-on and the
+-- collector's tail sampler is the cost control. Head-dropping a trace here
+-- would also drop its log lines' trace_id.
+function _M.set_traceparent()
+  local rid = ngx.var.request_id
+  if not rid or #rid < 32 then
+    return
+  end
+  ngx.var.trace_id = rid
+  ngx.var.traceparent = "00-" .. rid .. "-" .. rid:sub(1, 16) .. "-01"
+end
+
+-- The Link header value(s) after adding one (RFC 8288): nil, a string or a
+-- table, as ngx.header holds them. Values the upstream sent stay, and a value
+-- already present, alone or in a comma-separated list, is not added twice;
+-- kramerius-agents sends the terms-of-service link itself.
+function _M.with_link(current, value)
+  if current == nil then
+    return value
+  end
+  local values = type(current) == "table" and current or { current }
+  for _, existing in ipairs(values) do
+    if existing:find(value, 1, true) then
+      return current
+    end
+  end
+  local merged = { unpack(values) }
+  merged[#merged + 1] = value
+  return merged
+end
+
+-- Adds a Link header value to the response; header filter phase only.
+function _M.add_link(value)
+  ngx.header["Link"] = _M.with_link(ngx.header["Link"], value)
+end
+
+-- Ignore lists compiled once per config table: exact names in a set, entries
+-- ending in "*" as prefixes.
+local compiled_ignore = setmetatable({}, { __mode = "k" })
+
+local function compile_ignore(ignore)
+  local c = compiled_ignore[ignore]
+  if c then
+    return c
+  end
+  c = { exact = {}, prefixes = {} }
+  for _, name in ipairs(ignore) do
+    name = name:lower()
+    if name:sub(-1) == "*" then
+      c.prefixes[#c.prefixes + 1] = name:sub(1, -2)
+    else
+      c.exact[name] = true
+    end
+  end
+  compiled_ignore[ignore] = c
+  return c
+end
+
+local function is_ignored(c, name)
+  if c.exact[name] then
+    return true
+  end
+  for _, prefix in ipairs(c.prefixes) do
+    if name:sub(1, #prefix) == prefix then
+      return true
+    end
+  end
+  return false
+end
+
+local function header_value(v)
+  if type(v) == "table" then
+    return table.concat(v, ", ")
+  end
+  return v or ""
+end
+
+-- The client's header names, sorted and comma-joined, and hdr_fp: an MD5 over
+-- those names plus the exact Accept, Accept-Language and Accept-Encoding.
+--
+-- A botnet rotates IPs and User-Agents, but its HTTP library sends the same set
+-- of headers with the same values, so hdr_fp groups its requests across both.
+-- The set, not the order: nginx does not keep the client's header order, and
+-- the ingress in front rewrites it anyway. Headers the proxies add (`ignore`)
+-- are left out so the fingerprint describes the client, not the path to us.
+--
+-- `headers` is ngx.req.get_headers() (lower-case names; a repeated header is a
+-- table of its values).
+function _M.header_fingerprint(headers, ignore)
+  local c = compile_ignore(ignore or {})
+  local names = {}
+  for name in pairs(headers) do
+    name = name:lower()
+    if not is_ignored(c, name) then
+      names[#names + 1] = name
+    end
+  end
+  table.sort(names)
+  local joined = table.concat(names, ",")
+  local fp = ngx.md5(table.concat({
+    joined,
+    header_value(headers["accept"]),
+    header_value(headers["accept-language"]),
+    header_value(headers["accept-encoding"]),
+  }, "|"))
+  return joined, fp
+end
+
+-- Populate $header_names and $hdr_fp for the access log; access phase.
+function _M.set_header_fingerprint(cfg)
+  local headers = ngx.req.get_headers(100)
+  local names, fp = _M.header_fingerprint(headers, cfg and cfg.fingerprint_ignore)
+  ngx.var.header_names = names
+  ngx.var.hdr_fp = fp
+end
+
 -- Escape literal for ngx.re (PCRE) after splitting out {placeholder} segments.
 local function escape_pcre_literal(s)
   local r = s
@@ -172,6 +307,75 @@ local function profile_matches(p, req_ip, req_username)
     end
   end
   return true
+end
+
+-- Seconds since the epoch for an ISO 8601 timestamp as management.py writes it
+-- (datetime.isoformat(): "2026-11-20T06:00:00.123456+00:00"; "Z" also accepted).
+-- nil when the text is not such a timestamp. Pure arithmetic: os.time() would
+-- read the fields as local time.
+function _M.iso_to_epoch(text)
+  if type(text) ~= "string" then
+    return nil
+  end
+  local y, mo, d, h, mi, s, rest = text:match(
+    "^(%d%d%d%d)%-(%d%d)%-(%d%d)[T ](%d%d):(%d%d):(%d%d)%.?%d*(.*)$")
+  if not y then
+    return nil
+  end
+
+  local offset = 0
+  if rest ~= "" and rest ~= "Z" then
+    local sign, oh, om = rest:match("^([+-])(%d%d):?(%d%d)$")
+    if not sign then
+      return nil
+    end
+    offset = (tonumber(oh) * 3600 + tonumber(om) * 60) * (sign == "-" and -1 or 1)
+  end
+
+  -- days from civil (Howard Hinnant), valid for the proleptic Gregorian calendar
+  y, mo, d = tonumber(y), tonumber(mo), tonumber(d)
+  if mo <= 2 then
+    y = y - 1
+  end
+  local era = math.floor(y / 400)
+  local yoe = y - era * 400
+  local mp = (mo + 9) % 12
+  local doy = math.floor((153 * mp + 2) / 5) + d - 1
+  local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
+  local days = era * 146097 + doe - 719468
+
+  return days * 86400 + tonumber(h) * 3600 + tonumber(mi) * 60 + tonumber(s) - offset
+end
+
+-- Targets of the bans in force at `now`. A ban without expires_at is permanent.
+-- One whose expires_at cannot be read stays in force: for a ban, failing closed
+-- is the safe side, and the log line says which entry to fix.
+function _M.active_ban_targets(bans, now)
+  local targets = {}
+  for _, ban in ipairs(bans or {}) do
+    local expires = ban.expires_at
+    local expires_epoch = expires and _M.iso_to_epoch(expires)
+    if expires and not expires_epoch then
+      ngx.log(ngx.WARN, "gateway: unreadable expires_at '", tostring(expires),
+        "' on ban ", tostring(ban.target), "; enforcing it")
+    end
+    if not expires_epoch or expires_epoch > now then
+      table.insert(targets, ban.target)
+    end
+  end
+  return targets
+end
+
+-- True when any profile matches by username. The username comes from a blocking
+-- HTTP lookup against Kramerius per uncached token, so the gateway makes that
+-- call only while some profile could use the answer.
+function _M.profiles_use_username(profiles)
+  for _, profile in ipairs(profiles or {}) do
+    if type(profile.username) == "string" and profile.username ~= "" then
+      return true
+    end
+  end
+  return false
 end
 
 -- Returns the name of the first matching profile, or nil.

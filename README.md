@@ -9,6 +9,7 @@ Helm chart for deploying Kramerius 7 on Kubernetes.
 | Edge Gateway (+ Redis) | [`templates/gateway/README.md`](templates/gateway/README.md) |
 | Networking (Ingress / Gateway API) | [`templates/networking/README.md`](templates/networking/README.md) |
 | Admin Client | [`templates/admin-client/README.md`](templates/admin-client/README.md) |
+| Agents (MCP server, optional) | [`templates/agents/README.md`](templates/agents/README.md) |
 | Kramerius Public | [`templates/kramerius-public/README.md`](templates/kramerius-public/README.md) |
 | Kramerius Curator | [`templates/kramerius-curator/README.md`](templates/kramerius-curator/README.md) |
 | Process Manager | [`templates/process-manager/README.md`](templates/process-manager/README.md) |

@@ -1,0 +1,85 @@
+{{- if eq (include "kramerius.observability.enabled" .) "true" }}
+{{- $c := ((.Values.observability | default dict).clickhouse | default dict) }}
+{{- $m := ($c.maintenance | default dict) }}
+{{/*
+  The one place the chart changes anything inside ClickHouse: schema, curated
+  views, the mcp user and table retention. The work itself is
+  files/observability/clickhouse-maintenance.sh; it is idempotent, so the same
+  Job serves install and upgrade.
+
+  A hook rather than a plain Job: a plain Job runs once and its pod template
+  cannot be patched, so changed DDL never reached an existing cluster without
+  renaming the Job. As a hook it is deleted and re-created on every deploy.
+
+  ArgoCD: a Sync hook, not PostSync. PostSync waits for every resource to be
+  healthy first, and on a fresh install mcp-clickhouse stays NotReady until this
+  Job has created its user — the sync would never finish. ArgoCD ignores the
+  helm.sh/hook annotations when its own are present.
+*/}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: clickhouse-maintenance
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "kramerius.labels" . | nindent 4 }}
+    app.kubernetes.io/name: {{ include "kramerius.observability.clickhouseName" . }}
+    app.kubernetes.io/component: observability
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+spec:
+  backoffLimit: 2
+  # Waits up to 5 minutes for ClickHouse plus tableWaitSeconds for the
+  # collector's tables, then a margin for MODIFY TTL.
+  activeDeadlineSeconds: {{ add 900 ($m.tableWaitSeconds | default 300) }}
+  template:
+    spec:
+      restartPolicy: Never
+      {{- if (($c.image | default dict).pullSecret) }}
+      imagePullSecrets:
+        - name: {{ (($c.image | default dict).pullSecret) | quote }}
+      {{- end }}
+      containers:
+        - name: maintenance
+          image: {{ (default "clickhouse/clickhouse-server" ($c.image | default dict).repository) }}:{{ (default "25.4-alpine" ($c.image | default dict).tag) }}
+          imagePullPolicy: {{ default "IfNotPresent" (($c.image | default dict).pullPolicy) }}
+          command: ["/bin/sh", "/sql/clickhouse-maintenance.sh"]
+          # CLICKHOUSE_USER / CLICKHOUSE_PASSWORD, which `clickhouse client` reads
+          # itself — never on a command line, where `ps` would show them.
+          envFrom:
+            - secretRef:
+                name: {{ include "kramerius.observability.clickhouseSecretName" . }}
+          env:
+            - name: CH_HOST
+              value: {{ include "kramerius.observability.clickhouseName" . | quote }}
+            - name: RETENTION_ACCESS_LOGS
+              value: {{ include "kramerius.observability.retentionDays" (dict "root" . "signal" "accessLogs") | quote }}
+            - name: RETENTION_TRACES
+              value: {{ include "kramerius.observability.retentionDays" (dict "root" . "signal" "traces") | quote }}
+            - name: RETENTION_LOGS
+              value: {{ include "kramerius.observability.retentionDays" (dict "root" . "signal" "logs") | quote }}
+            - name: RETENTION_METRICS
+              value: {{ include "kramerius.observability.retentionDays" (dict "root" . "signal" "metrics") | quote }}
+            - name: WAIT_FOR_TABLES
+              value: {{ include "kramerius.observability.collectorTables" . | quote }}
+            - name: TABLE_WAIT_SECONDS
+              value: {{ $m.tableWaitSeconds | default 300 | quote }}
+            {{- if eq (include "kramerius.observability.mcpEnabled" .) "true" }}
+            - name: MCP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kramerius.observability.mcpSecretName" . }}
+                  key: clickhouse-password
+            {{- end }}
+          volumeMounts:
+            - name: clickhouse-maintenance
+              mountPath: /sql
+              readOnly: true
+      volumes:
+        - name: clickhouse-maintenance
+          configMap:
+            name: clickhouse-maintenance
+{{- end }}

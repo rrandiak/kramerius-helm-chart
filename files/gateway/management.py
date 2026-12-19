@@ -15,7 +15,7 @@ import os
 import re
 import time
 import urllib.parse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -47,6 +47,12 @@ _SLACK_ALLOWED_TEAMS: frozenset[str] = frozenset(
 _SLACK_ALLOWED_USERS: frozenset[str] = frozenset(
     u.strip() for u in os.getenv("SLACK_ALLOWED_USERS", "").split(",") if u.strip()
 )
+
+# gateway.bans.defaultTtl: duration of a ban added without one ("permanent" = none).
+_BAN_DEFAULT_TTL: str = os.getenv("BAN_DEFAULT_TTL", "24h")
+
+# Mirrors gateway.userResolution.enabled: without it a username profile never matches.
+_USER_RESOLUTION_ENABLED: bool = os.getenv("USER_RESOLUTION_ENABLED", "false") == "true"
 
 
 def _load_endpoints() -> None:
@@ -148,6 +154,9 @@ class Ban:
     banned_at: str = dataclasses.field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
     )
+    # ISO 8601 UTC; None = permanent. The gateway enforces expiry itself on
+    # every poll, so a ban ends on time even while this client is down.
+    expires_at: Optional[str] = None
 
     def to_dict(self) -> dict:
         return dataclasses.asdict(self)
@@ -160,7 +169,12 @@ class Ban:
             banned_at=d.get(
                 "banned_at", datetime.now(timezone.utc).isoformat()
             ),
+            # Bans stored before expiry existed have no key: they stay permanent.
+            expires_at=d.get("expires_at"),
         )
+
+    def is_expired(self, now: datetime) -> bool:
+        return self.expires_at is not None and datetime.fromisoformat(self.expires_at) <= now
 
 
 @dataclasses.dataclass
@@ -172,6 +186,56 @@ class RemovedBan:
     reason: str
     banned_at: str
     removed_at: str
+    # "operator" (UI / Slack) or "expiry"; records from before expiry existed
+    # were all removed by an operator.
+    removed_by: str = "operator"
+
+
+_DURATION = re.compile(r"^(\d+)([mhd])$")
+_DURATION_UNITS = {"m": "minutes", "h": "hours", "d": "days"}
+
+
+def parse_ban_duration(text: str) -> Optional[timedelta]:
+    """Duration of a ban: "30m", "24h", "7d", or "permanent" (None).
+
+    Raises ValueError for anything else, quoting the input.
+    """
+    text = text.strip().lower()
+    if text == "permanent":
+        return None
+
+    match = _DURATION.match(text)
+    if not match or int(match.group(1)) == 0:
+        raise ValueError(
+            f"Invalid ban duration {text!r}: use e.g. 30m, 24h, 7d or permanent."
+        )
+    return timedelta(**{_DURATION_UNITS[match.group(2)]: int(match.group(1))})
+
+
+def ban_expiry(duration: Optional[timedelta], now: datetime) -> Optional[str]:
+    return None if duration is None else (now + duration).isoformat()
+
+
+def prune_expired_bans(st: "State", now: datetime) -> "State":
+    """A copy of `st` with expired bans moved to removed_bans (removed_by "expiry").
+
+    Keeps the active list honest in the UI; enforcement does not depend on it.
+    """
+    expired = [b for b in st.bans if b.is_expired(now)]
+    if not expired:
+        return st
+
+    return dataclasses.replace(
+        st,
+        bans=[b for b in st.bans if not b.is_expired(now)],
+        removed_bans=st.removed_bans + [
+            RemovedBan(
+                target=b.target, reason=b.reason, banned_at=b.banned_at,
+                removed_at=b.expires_at, removed_by="expiry",
+            )
+            for b in expired
+        ],
+    )
 
 
 @dataclasses.dataclass
@@ -293,7 +357,8 @@ def load_state() -> State:
         st = State.from_dict(json.loads(raw)) if raw else State()
         if rb:
             st.removed_bans = [RemovedBan(**x) for x in json.loads(rb)]
-        return st
+        # Persisted by the next save, which always starts from a load.
+        return prune_expired_bans(st, datetime.now(timezone.utc))
     except Exception as e:
         logger.warning("Redis read: %s", e)
         return State()
@@ -339,6 +404,7 @@ def _ctx() -> dict:
         endpoint_grouped=_ENDPOINT_GROUPED,
         headers_text=_headers_text,
         fmt_bytes=_fmt_bytes,
+        ban_default_ttl=_BAN_DEFAULT_TTL,
         active_tab=tab,
         flash_error=request.query.get("error", ""),
         flash_ok=request.query.get("ok", ""),
@@ -437,6 +503,13 @@ def ui_user_save():
             ]
     st.users[idx] = u
     save_state(st)
+    if u.username and not _USER_RESOLUTION_ENABLED:
+        return _home(
+            "users",
+            ok="Profile saved. Warning: it matches by username, but"
+            " gateway.userResolution.enabled is false, so the gateway never"
+            " resolves usernames and this condition never matches.",
+        )
     return _home("users", ok="Profile saved.")
 
 
@@ -598,9 +671,11 @@ def ui_rule_move_to():
 def ui_bans_add():
     f = request.forms
     try:
+        duration = parse_ban_duration(f.get("duration") or _BAN_DEFAULT_TTL)
         b = Ban(
             target=_cidr(f.get("target") or ""),
             reason=(f.get("reason") or "").strip(),
+            expires_at=ban_expiry(duration, datetime.now(timezone.utc)),
         )
         if len(b.reason) < 4:
             raise ValueError("Reason must be at least 4 characters.")
@@ -692,11 +767,14 @@ def slack_commands():
 
     if sub in ("", "help"):
         return ok(
-            "Commands:\n• `ban <ip> <reason>` • `unban <ip>` • `bans` • "
+            f"Commands:\n• `ban <ip> [duration] <reason>` (30m, 24h, 7d, permanent;"
+            f" default {_BAN_DEFAULT_TTL}) • `unban <ip>` • `bans` • "
             "`limits` • `peak`"
         )
     if sub == "bans":
-        lines = [f"• `{b.target}` — {b.reason}" for b in st.bans]
+        lines = [
+            f"• `{b.target}` — {b.reason} ({_ban_lifetime(b)})" for b in st.bans
+        ]
         return ok("\n".join(lines) if lines else "No active bans.")
     if sub == "peak":
         return ok(f"Peak {st.peak.from_hour}:00–{st.peak.to_hour}:00")
@@ -726,17 +804,37 @@ def slack_commands():
         save_state(st)
         return ok(f"Unbanned `{target}`")
     if sub == "ban" and len(parts) >= 2:
-        reason = parts[2] if len(parts) >= 3 else "banned via Slack"
+        duration_text, reason = _split_duration(parts[2] if len(parts) >= 3 else "")
         try:
-            entry = Ban(target=_cidr(parts[1]), reason=reason)
+            entry = Ban(
+                target=_cidr(parts[1]),
+                reason=reason or "banned via Slack",
+                expires_at=ban_expiry(
+                    parse_ban_duration(duration_text), datetime.now(timezone.utc)
+                ),
+            )
         except ValueError as e:
             return ok(str(e), ephemeral=True)
         if any(b.target == entry.target for b in st.bans):
             return ok(f"`{entry.target}` already banned", ephemeral=True)
         st.bans.append(entry)
         save_state(st)
-        return ok(f"Banned `{entry.target}` — {reason}")
+        return ok(f"Banned `{entry.target}` — {entry.reason} ({_ban_lifetime(entry)})")
     return ok("Unknown command. Try `help`.", ephemeral=True)
+
+
+def _split_duration(text: str) -> tuple[str, str]:
+    """("7d", "reason") from "7d reason"; the default duration when the first word is not one."""
+    first, _, rest = text.strip().partition(" ")
+    try:
+        parse_ban_duration(first)
+    except ValueError:
+        return _BAN_DEFAULT_TTL, text.strip()
+    return first, rest.strip()
+
+
+def _ban_lifetime(b: Ban) -> str:
+    return "permanent" if b.expires_at is None else f"until {b.expires_at[:16]}Z"
 
 
 # ── Health ───────────────────────────────────────────────────────────────────

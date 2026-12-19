@@ -136,14 +136,14 @@ rollbacks predictable.
 
 Base JVM memory flags are set via `catalinaOptsMemory`. Allocate at least
 4 GiB heap for production workloads. The `TOMCAT_PASSWORD` env variable
-sets the Tomcat Manager password; change the default before going to
-production.
+sets the Tomcat Manager password. It is required: the render fails when it is
+empty or `changeme`.
 
 ```yaml
 krameriusPublic:
   catalinaOptsMemory: "-Xms4g -Xmx8g"
   env:
-    TOMCAT_PASSWORD: "changeme"
+    TOMCAT_PASSWORD: "<generate: openssl rand -hex 16>"
 ```
 
 ### Java agents and OTel

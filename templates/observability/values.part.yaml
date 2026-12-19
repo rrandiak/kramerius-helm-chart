@@ -10,6 +10,10 @@ observability:
   # Set to true to deploy Vector + ClickHouse + HyperDX.
   enabled: false
 
+  # Free-form deployment label emitted as the deployment.environment resource
+  # attribute on JVM telemetry (e.g. "prod", "test"). Empty = not emitted.
+  environment: ""
+
   vector:
     image:
       repository: timberio/vector
@@ -54,6 +58,12 @@ observability:
         size: "1Gi"
 
   clickhouse:
+    # Admin credentials, delivered to every consumer through one Secret.
+    # Required unless existingSecret is set. Generate: openssl rand -hex 32
+    user: ""
+    password: ""
+    # Secret with keys CLICKHOUSE_USER and CLICKHOUSE_PASSWORD; overrides the two above.
+    existingSecret: ""
     image:
       repository: clickhouse/clickhouse-server
       tag: "25.4-alpine"
@@ -63,7 +73,60 @@ observability:
       storageClass: ""
       size: 256Gi
     # Retention: data older than retentionDays is dropped via TTL expressions on tables.
+    # Applies to the telemetry tables in `default` only — see systemLogs below
+    # for ClickHouse's own system.* log tables, which have separate retention.
+    #
+    # Used as the fallback for any signal not named under `retention` below.
     retentionDays: 90
+
+    # Per-signal retention in days. One number is wrong in both directions once
+    # logs and metrics are collected: 90 days of DEBUG logs is expensive, and 90
+    # days of metrics is too short to compare against last quarter.
+    # Omit a key to fall back to retentionDays; 0 is a valid explicit value.
+    retention:
+      accessLogs: 90
+      traces: 14
+      logs: 30
+      metrics: 400
+
+    # ClickHouse's own system.* log tables, rendered into config.d/system-logs.xml.
+    #
+    # These are enabled by the server image and created WITHOUT a TTL, so they
+    # grow without bound. On an instance with little query traffic the merges
+    # required to maintain them become the dominant CPU consumer.
+    #
+    # A system_log config only takes effect when ClickHouse CREATES the table.
+    # On the first restart after changing these values the server renames each
+    # mismatched table to <name>_0 and creates a fresh one; the renamed copy
+    # keeps its data, receives no writes, and is covered by no TTL. Drop those
+    # copies once by hand — see README.md, "System log tables".
+    systemLogs:
+      # Server log verbosity: none | fatal | critical | error | warning |
+      # notice | information | debug | trace. The image default is "trace",
+      # which is what fills system.text_log.
+      level: information
+      # system.text_log duplicates the server log into a queryable table. The
+      # container log already carries the same lines. false renders
+      # <text_log remove="1"/>, which stops the table being created at all.
+      textLog: false
+      # Per-table retention in days; 0 disables the TTL for that table.
+      # textLog applies only when textLog: true above.
+      retention:
+        textLog: 3
+        traceLog: 3
+        metricLog: 7
+        asynchronousMetricLog: 7
+        latencyLog: 7
+        queryLog: 14
+        partLog: 14
+
+    # clickhouse-maintenance hook Job — runs on every install and upgrade and
+    # applies schema, views, the mcp user and retention.
+    maintenance:
+      # How long the Job waits for the tables the OTEL collector creates at
+      # startup before creating views over them. Views still missing after
+      # that are created by the next deploy.
+      tableWaitSeconds: 300
     resources:
       requests:
         cpu: "500m"
@@ -72,15 +135,110 @@ observability:
         cpu: "4"
         memory: "16Gi"
 
+  # ---------------------------------------------------------------------------
+  # mcp-clickhouse — read-only MCP server over ClickHouse
+  # ---------------------------------------------------------------------------
+  # Exposes run_query / list_databases / list_tables over streamable HTTP at
+  # /mcp, so an MCP client (Claude Code, an IDE) can query the telemetry
+  # directly. Requires observability.enabled.
+  #
+  # Because the tool surface is generic SQL, the schema IS the tool
+  # documentation: clickhouse-maintenance creates curated v_* views, column
+  # COMMENTs and a default.schema_notes table, and list_tables returns the
+  # comments.
+  #
+  # Access is through a dedicated read-only ClickHouse user (`mcp`, role
+  # `mcp_reader`, SELECT only) created by the clickhouse-maintenance Job — not
+  # the admin account the rest of the stack uses.
+  mcp:
+    enabled: false
+    image:
+      repository: ghcr.io/clickhouse/mcp-clickhouse
+      # Docker Hub `mcp/clickhouse` publishes only `latest` and lags badly;
+      # ghcr.io carries proper version tags.
+      tag: "0.6.0"
+      pullPolicy: IfNotPresent
+      pullSecret: ""
+    # Bearer token clients send as `Authorization: Bearer <token>`.
+    # Required unless existingSecret is set. Generate: openssl rand -hex 32
+    authToken: ""
+    # Password for the read-only `mcp` ClickHouse user.
+    # Required unless existingSecret is set. Generate: openssl rand -hex 32
+    clickhousePassword: ""
+    # Secret with keys `auth-token` and `clickhouse-password`. When set, the two
+    # values above are ignored and the chart renders no Secret of its own.
+    # The clickhouse-maintenance Job sets the `mcp` user's password from this
+    # Secret on every deploy: after rotating it, sync/upgrade the release and
+    # restart the mcp-clickhouse Deployment.
+    existingSecret: ""
+    # Extra Host header values to accept.
+    #
+    # The server binds 0.0.0.0 and refuses to infer a public Host from a
+    # wildcard bind, so an explicit allowlist is mandatory — any request whose
+    # Host is not listed is rejected. The chart already emits loopback, the
+    # Service DNS names and networking.mcp.host; add anything else here.
+    # Exact ("mcp.example.com") or any-port ("mcp.example.com:*") only; there is
+    # no wildcarding of the domain part.
+    extraAllowedHosts: []
+    # IPs/CIDRs whose X-Forwarded-* headers are trusted. Only needed behind a
+    # proxy that rewrites Host; nginx-ingress passes the original Host.
+    trustedProxies: []
+    # Seconds. Also becomes max_execution_time on the mcp settings profile.
+    queryTimeout: 30
+    maxWorkers: 10
+    resources:
+      requests:
+        cpu: "50m"
+        memory: "128Mi"
+      limits:
+        cpu: "500m"
+        memory: "512Mi"
+    # Hostname for the MCP endpoint (defined in the networking feature).
+    # host: "mcp.k7.example.com"
+
+  # Deterministic alerting: a CronJob runs SQL detectors over the telemetry and
+  # posts state changes (ok -> firing -> ok) to a Slack incoming webhook. Ship
+  # it with webhookUrl empty first: every evaluation still lands in
+  # default.detections, so thresholds can be tuned against a week of real data
+  # before anyone is notified. See README.md, "Detection".
+  detection:
+    enabled: false
+    schedule: "*/5 * * * *"
+    # Password of the `detector` ClickHouse user (SELECT, plus INSERT on
+    # default.detections only). Required unless existingSecret is set.
+    # Generate: openssl rand -hex 32
+    clickhousePassword: ""
+    # Slack incoming webhook. Empty = dry run: transitions are only logged.
+    webhookUrl: ""
+    # Secret with keys `clickhouse-password` and optionally `webhook-url`;
+    # overrides the two values above.
+    existingSecret: ""
+    detectors:
+      # Availability SLO burn per endpoint; both windows must burn to fire.
+      errorBudgetBurn:
+        enabled: true
+        sloTarget: 0.995
+        burnRate1h: 14.4
+        burnRate6h: 6
+        # Endpoints with fewer requests in the last hour are ignored as noise.
+        minRequests: 100
+      # Low free space on a ClickHouse disk, or one table grown too large.
+      clickhouseGrowth:
+        enabled: true
+        minFreePct: 15
+        maxTableGiB: 50
+
   hyperdx:
     image:
       repository: hyperdx/hyperdx
       tag: "latest"
       pullPolicy: IfNotPresent
       pullSecret: ""
-    # Required: stable random string shared between HyperDX internal services.
-    # Generate: openssl rand -hex 32
+    # Stable random string shared between HyperDX internal services.
+    # Required unless existingSecret is set. Generate: openssl rand -hex 32
     apiKey: ""
+    # Secret with key HYPERDX_API_KEY; overrides apiKey.
+    existingSecret: ""
     resources:
       requests:
         cpu: "100m"
@@ -135,6 +293,41 @@ observability:
     # OTLP transport protocol: grpc (default) or http/protobuf
     protocol: grpc
 
+    # Chart-wide signal defaults. Each per-component block below may override
+    # any subset via its own `signals:` key (deep merge, component wins).
+    signals:
+      traces:
+        enabled: true
+        # Head sampling. Keep at always_on: the collector's tail sampling is
+        # the cost control, and head-dropping a trace also drops the trace_id
+        # from its log lines.
+        sampler: parentbased_always_on
+      logs:
+        # Ships application logs to ClickHouse (otel_logs) via the collector.
+        #
+        # This is the largest volume increase available in this chart — turn it
+        # on per component rather than globally, and watch system.parts.
+        #
+        # It also only exports what the logging framework EMITS. The chart
+        # mounts `loggingProperties` (falling back to defaultLoggingProperties)
+        # over Tomcat's logging.properties, and that is the outer gate: if JUL
+        # is at INFO, nothing here produces DEBUG lines.
+        enabled: false
+        # Capture MDC / ThreadContext values as log attributes.
+        captureMdc: true
+        # Also capture code.* attributes (file, line). Costly; off by default.
+        captureSource: false
+      metrics:
+        # JVM and HTTP metrics to ClickHouse (otel_metrics_*). Cheap relative
+        # to logs and traces, and the only signal worth keeping for a year.
+        enabled: false
+        exportIntervalMs: 60000
+        # Heap, GC pause, threads, class loading, CPU.
+        runtime: true
+        # JFR-derived metrics (allocation rate, lock contention). Extra
+        # overhead; leave off unless chasing an allocation problem.
+        runtimeJfr: false
+
     collector:
       # Enable in-cluster OTEL Collector for tail sampling and processing.
       enabled: false
@@ -157,6 +350,37 @@ observability:
       expectedNewTracesPerSec: 1000
       latencyThresholdMs: 1000
       probabilisticPercentage: 10
+      # Pre-sampling span aggregates (spanmetrics connector).
+      #
+      # tail_sampling above keeps all errors, all slow traces and a small
+      # percentage of the rest. That is right for triage and fatal for
+      # counting: "how many storage reads per request" over a 10% sample
+      # answers a different question, and an SQL client has no way to know it
+      # is being lied to.
+      #
+      # This connector runs on a pipeline with NO sampler, so it sees 100% of
+      # spans and emits exact call counts and latency histograms into
+      # otel_metrics_sum / otel_metrics_histogram as
+      # traces.span.metrics.calls and traces.span.metrics.duration
+      # (duration is in MILLISECONDS; otel_traces.Duration is nanoseconds).
+      #
+      # Count from these, never from otel_traces. Enabling this is also what
+      # makes retention.traces: 14 a safe trade — the exact aggregates survive
+      # at retention.metrics while raw spans expire.
+      spanMetrics:
+        enabled: true
+        # Latency histogram bucket bounds.
+        histogramBuckets: ["10ms", "50ms", "100ms", "500ms", "1s", "5s", "15s", "60s"]
+        # Span attributes promoted to metric dimensions, on top of the
+        # connector's own service.name / span.name / span.kind / status.code.
+        # Each added dimension multiplies series cardinality — do not add
+        # anything unbounded such as a URL or a PID.
+        dimensions:
+          - http.route
+          - http.request.method
+          - http.response.status_code
+        # How often aggregated metrics are emitted.
+        flushInterval: 30s
       # Optional full collector config override. When set, this string is used
       # verbatim as collector.yaml instead of generated defaults.
       config: ""

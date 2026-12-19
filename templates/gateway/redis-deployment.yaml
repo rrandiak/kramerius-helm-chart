@@ -16,12 +16,18 @@ data:
     save 900 1
     save 300 10
     save 60 10000
-    appendonly no
+    # gw:state is operator-curated (bans, rules, profiles): RDB alone loses up to
+    # 15 minutes of it on an unclean stop. The first start with AOF on an RDB-only
+    # volume is handled by start.sh.
+    appendonly yes
+    appendfsync everysec
     dir /data
     dbfilename dump.rdb
     {{- if $r.password }}
     requirepass {{ $r.password | quote }}
     {{- end }}
+  start.sh: |
+{{ .Files.Get "files/gateway/redis-start.sh" | indent 4 }}
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -69,6 +75,10 @@ metadata:
     app.kubernetes.io/component: gateway
 spec:
   replicas: 1
+  # One writer on the RWO volume at a time: a rolling update would briefly run
+  # two Redis processes over the same /data.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app.kubernetes.io/name: gateway-redis
@@ -78,6 +88,8 @@ spec:
       labels:
         app.kubernetes.io/name: gateway-redis
         app.kubernetes.io/component: gateway
+      annotations:
+        checksum/redis-config: {{ include "kramerius.checksum.gatewayRedisPod" . | quote }}
     spec:
       {{- if $ri.pullSecret }}
       imagePullSecrets:
@@ -87,7 +99,7 @@ spec:
         - name: redis
           image: {{ $ri.repository | default "redis" }}:{{ $ri.tag | default "7-alpine" }}
           imagePullPolicy: {{ $ri.pullPolicy | default "IfNotPresent" }}
-          command: ["redis-server", "/etc/redis/redis.conf"]
+          command: ["/bin/sh", "/etc/redis/start.sh"]
           ports:
             - containerPort: 6379
               name: redis

@@ -60,3 +60,17 @@ networking:
     annotations:
       cert-manager.io/cluster-issuer: letsencrypt
       nginx.ingress.kubernetes.io/real-ip-header: X-Forwarded-For
+  mcp:
+    # Empty (default): mcp-clickhouse is ClusterIP only, reachable through
+    # `kubectl port-forward` or from inside the cluster. Set a host to expose it
+    # through an Ingress/HTTPRoute; tlsSecretName is then required, and the host
+    # is added to CLICKHOUSE_MCP_ALLOWED_HOSTS automatically.
+    #
+    # There is no chart-level auth: once exposed, the bearer token in
+    # observability.mcp.authToken is the only thing between the internet and
+    # the telemetry database. To put an OIDC proxy in front, add the
+    # auth-url / auth-signin annotations here.
+    host: ""
+    tlsSecretName: mcp-tls
+    annotations:
+      cert-manager.io/cluster-issuer: letsencrypt

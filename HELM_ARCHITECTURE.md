@@ -23,6 +23,7 @@ kramerius/
     ├── timezone-configmap.yaml
     │
     ├── admin-client/
+    ├── agents/                    # optional kramerius-agents (MCP server), routed by the gateway
     ├── catalina-opts/             # mergeCatalinaOpts only
     ├── cdk/                       # CDK configuration.properties fragment + values
     ├── commons-kramerius/         # shared Kramerius props, logging defaults, configuration.properties assembly (no *.yaml)
@@ -108,6 +109,7 @@ Status reflects **Kubernetes manifests** (`*.yaml`) and **Helm helpers** under `
 | Folder | Kubernetes resources | Helpers / other |
 |---|---|---|
 | `admin-client/` | `Deployment`, `Service`, `ConfigMap` | `kramerius.adminClient.*` |
+| `agents/` | `Deployment`, `Service` | `kramerius.agents.*`, `kramerius.checksum.agentsPod`; `values.part.yaml`, `README.md` |
 | `catalina-opts/` | — | `kramerius.mergeCatalinaOpts` |
 | `cdk/` | — | `kramerius.cdk.configurationProperties.part`; `values.part.yaml`, `README.md` |
 | `commons-kramerius/` | — | `kramerius.commonsKrameriusConfigurationPropertyMap`, `kramerius.configurationProperties.commonsKrameriusSection`, `kramerius.configurationProperties.{section,extraToString,baseContent,merged}`, `kramerius.defaultLoggingProperties`; static `configuration.properties` fragments |
@@ -119,7 +121,7 @@ Status reflects **Kubernetes manifests** (`*.yaml`) and **Helm helpers** under `
 | `kramerius-public/` | same pattern as curator | `kramerius.public.*` |
 | `lock-server/` | `StatefulSet`, headless `Service` (`clusterIP: None`), `ServiceAccount` | `kramerius.lockServer.*`, `kramerius.configurationProperties.lockServerSection` |
 | `networking/` | Up to 5 `Ingress` objects (api, admin, process-manager, gateway-manager, hyperdx); optional **Gateway API** `Gateway` + `HTTPRoute`s when `networking.mode: gatewayApi` | `kramerius.networking.ingressEnabled`, `kramerius.networking.gatewayApiEnabled`, `kramerius.networking.validateEdgeHosts`; `values.part.yaml` |
-| `observability/` | When `observability.enabled`: Vector sidecar `ConfigMap`/data `PVC`, ClickHouse `StatefulSet`/`Service`/`PVC`/init `Job`/init `ConfigMap`s, MongoDB `Deployment`/`Service`/`PVC`, HyperDX `Deployment`/`Service`, OTEL Collector `Deployment`/`Service`/`ConfigMap`, GeoIP scripts `ConfigMap`, GeoIP init `Job` (post-install/upgrade hook), GeoIP updater `CronJob` | `kramerius.observability.*`, `kramerius.perAppJavaagent*`, `kramerius.otelJvmOpts` |
+| `observability/` | When `observability.enabled`: Vector sidecar `ConfigMap`/data `PVC`, ClickHouse `StatefulSet`/`Service`/`PVC`/maintenance hook `Job` + `ConfigMap`/net `ConfigMap`, MongoDB `Deployment`/`Service`/`PVC`, HyperDX `Deployment`/`Service`, OTEL Collector `Deployment`/`Service`/`ConfigMap`, GeoIP scripts `ConfigMap`, GeoIP init `Job`, GeoIP updater `CronJob`. When `observability.mcp.enabled` additionally: mcp-clickhouse `Deployment`/`Service`/`Secret` | `kramerius.observability.*`, `kramerius.perAppJavaagent*`, `kramerius.otelJvmOpts` |
 | `process-manager/` | `StatefulSet`, `Service`, `ServiceAccount`, `ConfigMap`, logging `ConfigMap` | `kramerius.processManager*` |
 | `storage-akubra/` | `PersistentVolumeClaim` when Akubra enabled | `kramerius.akubra.enabled`, `kramerius.akubraConfigurationPropertyMap`, `kramerius.configurationProperties.akubraSection` |
 | `storage-import/` | import `PersistentVolumeClaim`s | `kramerius.import*`, `kramerius.configurationProperties.importSection` |
@@ -158,7 +160,7 @@ The comment block at the top of `_helpers.tpl` lists other feature-owned helper 
 | `catalina-opts/_helpers.tpl` | `kramerius.mergeCatalinaOpts` |
 | `database/_helpers.tpl` | `kramerius.database.*`, JDBC section helper |
 | `gateway/_helpers.tpl` | `kramerius.gateway.*`, caching Lua emit helpers |
-| `observability/_helpers.tpl` | `kramerius.observability.*`, `kramerius.checksum.clickhousePod`, `kramerius.perAppJavaagentCatalinaFlags`, `kramerius.perAppJavaagentVolumeMounts`, `kramerius.perAppJavaagentVolumes`, `kramerius.otelJvmOpts` |
+| `observability/_helpers.tpl` | `kramerius.observability.*` (incl. `mcpName`, `mcpEnabled`, `mcpAllowedHosts`, `mcpSecretName`, `retentionDays`, `otelSignals`, `anySignalEnabled`, `clickhouseInitSql`, `clickhouseOtelViewsSql`, `clickhouseOtelLogViewsSql`), `kramerius.checksum.clickhousePod`, `kramerius.checksum.mcpPod`, `kramerius.perAppJavaagentCatalinaFlags`, `kramerius.perAppJavaagentVolumeMounts`, `kramerius.perAppJavaagentVolumes`, `kramerius.otelJvmOpts` |
 | `networking/_helpers.tpl` | `kramerius.networking.ingressEnabled`, `kramerius.networking.gatewayApiEnabled`, `kramerius.networking.validateEdgeHosts` |
 | `process-manager/_helpers.tpl` | `kramerius.processManagerUrl`, `kramerius.processManagerHost`, `kramerius.processManager.matchLabels` |
 | `storage-akubra`, `storage-import`, `storage-media/_helpers.tpl` | storage mounts, `kramerius.akubraConfigurationPropertyMap`, `kramerius.configurationProperties.*Section` |
@@ -169,6 +171,7 @@ The comment block at the top of `_helpers.tpl` lists other feature-owned helper 
 | `cdk/_helpers.tpl` | `kramerius.cdk.configurationProperties.part` |
 | `kramerius-public`, `kramerius-curator`, `workers/_helpers.tpl` | per-workload `configurationProperties`, `serverXml`, worker image / lp.xml / server.xml |
 | `admin-client/_helpers.tpl` | admin client labels + globals.js render |
+| `agents/_helpers.tpl` | kramerius-agents labels, environment (with render-time checks), pod checksum |
 
 ---
 

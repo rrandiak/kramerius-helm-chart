@@ -17,6 +17,7 @@ Both modes are mutually exclusive.
 | process-manager | `ingress.processManager.host` | configurable via annotations |
 | gateway-management-client | `ingress.gatewayManager.host` | configurable via annotations |
 | hyperdx | `ingress.hyperdx.host` | configurable via annotations |
+| mcp-clickhouse | `networking.mcp.host` (empty = ClusterIP only, the default) | bearer token only; add an OIDC proxy via annotations |
 
 Authentication (OIDC proxy, IP allowlist, etc.) is configured by adding the appropriate annotations directly in each backend's `annotations` map. There are no special chart-level auth flags.
 

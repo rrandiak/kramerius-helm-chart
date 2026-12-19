@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Renders that MUST fail, each with the message an operator needs to see.
+# A required value that silently renders a broken manifest is worse than an
+# error, so these guard the `fail` calls themselves.
+set -euo pipefail
+
+readonly CHART_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+failed=0
+
+# expect_failure <description> <expected message fragment> <helm args...>
+expect_failure() {
+  local description="$1" expected="$2"
+  shift 2
+
+  local output
+  if output="$(helm template kramerius "$CHART_ROOT" "$@" 2>&1 >/dev/null)"; then
+    echo "FAIL $description: rendered, expected an error"
+    failed=1
+    return
+  fi
+
+  if [[ "$output" != *"$expected"* ]]; then
+    echo "FAIL $description: wrong error: ${output:0:300}"
+    failed=1
+    return
+  fi
+
+  echo "ok   $description"
+}
+
+readonly MAXIMAL=(-f "$CHART_ROOT/values.maximal.yaml" -f "$CHART_ROOT/ci/values.ci.yaml")
+readonly MINIMAL=(-f "$CHART_ROOT/values.minimal.yaml" -f "$CHART_ROOT/ci/values.ci.yaml")
+
+expect_failure "mcp without authToken" "observability.mcp.authToken is required" \
+  "${MAXIMAL[@]}" --set observability.mcp.authToken=
+expect_failure "observability without a ClickHouse password" \
+  "observability.clickhouse.password is required" \
+  "${MAXIMAL[@]}" --set observability.clickhouse.password=
+expect_failure "observability without a HyperDX apiKey" "observability.hyperdx.apiKey is required" \
+  "${MAXIMAL[@]}" --set observability.hyperdx.apiKey=
+expect_failure "kramerius-public with the old default Tomcat password" \
+  "krameriusPublic.env.TOMCAT_PASSWORD is required" \
+  "${MINIMAL[@]}" --set krameriusPublic.env.TOMCAT_PASSWORD=changeme
+expect_failure "kramerius-curator without a Tomcat password" \
+  "krameriusCurator.env.TOMCAT_PASSWORD is required" \
+  "${MINIMAL[@]}" --set krameriusCurator.env.TOMCAT_PASSWORD=
+
+expect_failure "removed gateway.rateLimits is rejected, not ignored" "gateway.rateLimits was removed" \
+  "${MINIMAL[@]}" --set 'gateway.rateLimits[0].pathPrefix=/'
+
+expect_failure "exposed mcp without a TLS secret" "networking.mcp.tlsSecretName is required" \
+  "${MAXIMAL[@]}" --set networking.mcp.tlsSecretName=
+
+expect_failure "agents without a library name" "agents.libraryName is required" \
+  "${MAXIMAL[@]}" --set agents.libraryName=
+expect_failure "agents with an API URL Kramerius does not serve" \
+  "agents.krameriusApiUrl must end with /api/client/v7.0" \
+  "${MAXIMAL[@]}" --set agents.krameriusApiUrl=https://example.org/search
+expect_failure "agents calling a Kramerius URL it does not serve" \
+  "agents.krameriusUpstreamUrl must end with /api/client/v7.0" \
+  "${MAXIMAL[@]}" --set agents.krameriusUpstreamUrl=http://kramerius-public:8080/search
+expect_failure "a terms URL that would break the Link header" \
+  "gateway.termsOfServiceUrl must be an http(s) URL" \
+  "${MAXIMAL[@]}" --set 'gateway.termsOfServiceUrl=https://example.org/a>b'
+expect_failure "a credential in the access log" \
+  '"authorization" carries credentials and is never logged' \
+  "${MINIMAL[@]}" --set 'gateway.accessLog.extraHeaders={Authorization}'
+expect_failure "a header name nginx cannot turn into a variable" \
+  '"x_bad" is not a header name' \
+  "${MINIMAL[@]}" --set 'gateway.accessLog.extraHeaders={x_bad}'
+
+exit "$failed"

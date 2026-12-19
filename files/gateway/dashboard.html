@@ -378,6 +378,9 @@
   <label>Reason (≥ 4 chars)
     <input type="text" name="reason" required minlength="4" placeholder="Abuse note" style="width:20rem"/>
   </label>
+  <label>Duration (30m, 24h, 7d, permanent)
+    <input type="text" name="duration" value="{{ban_default_ttl}}" pattern="[0-9]+[mhd]|permanent" style="width:8rem"/>
+  </label>
   <button type="submit">Add ban</button>
 </form>
 
@@ -385,13 +388,18 @@
 % if state.bans:
 <div class="table-wrap">
 <table>
-  <thead><tr><th>Target</th><th>Reason</th><th class="nowrap">Since</th><th></th></tr></thead>
+  <thead><tr><th>Target</th><th>Reason</th><th class="nowrap">Since</th><th class="nowrap">Expires</th><th></th></tr></thead>
   <tbody>
   % for b in state.bans:
   <tr>
     <td><code>{{b.target}}</code></td>
     <td>{{b.reason}}</td>
     <td class="nowrap"><time class="local-time" datetime="{{b.banned_at}}">{{b.banned_at}}</time></td>
+    % if b.expires_at:
+    <td class="nowrap"><time class="local-time" datetime="{{b.expires_at}}">{{b.expires_at}}</time></td>
+    % else:
+    <td class="nowrap">permanent</td>
+    % end
     <td>
       <form method="post" action="{{browser_root}}/ui/bans/delete" class="inline-form">
         <input type="hidden" name="target" value="{{b.target}}"/>
@@ -411,7 +419,7 @@
 % if state.removed_bans:
 <div class="table-wrap">
 <table>
-  <thead><tr><th>Target</th><th>Reason</th><th class="nowrap">Banned</th><th class="nowrap">Removed</th></tr></thead>
+  <thead><tr><th>Target</th><th>Reason</th><th class="nowrap">Banned</th><th class="nowrap">Removed</th><th>By</th></tr></thead>
   <tbody>
   % for b in state.removed_bans:
   <tr>
@@ -419,6 +427,7 @@
     <td>{{b.reason}}</td>
     <td class="nowrap"><time class="local-time" datetime="{{b.banned_at}}">{{b.banned_at}}</time></td>
     <td class="nowrap"><time class="local-time" datetime="{{b.removed_at}}">{{b.removed_at}}</time></td>
+    <td>{{b.removed_by}}</td>
   </tr>
   % end
   </tbody>

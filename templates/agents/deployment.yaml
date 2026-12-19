@@ -1,0 +1,49 @@
+{{- if and .Values.agents.enabled .Values.agents.mcp.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kramerius-agents
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "kramerius.labels" . | nindent 4 }}
+    {{- include "kramerius.agents.matchLabels" . | nindent 4 }}
+spec:
+  # Stateless MCP: any replica answers any request, no session affinity needed.
+  replicas: {{ .Values.agents.replicas }}
+  selector:
+    matchLabels:
+      {{- include "kramerius.agents.matchLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "kramerius.agents.matchLabels" . | nindent 8 }}
+      annotations:
+        checksum/agents: {{ include "kramerius.checksum.agentsPod" . | quote }}
+    spec:
+      {{- if .Values.agents.image.pullSecret }}
+      imagePullSecrets:
+        - name: {{ .Values.agents.image.pullSecret | quote }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+      containers:
+        - name: kramerius-agents
+          image: {{ .Values.agents.image.repository }}:{{ .Values.agents.image.tag }}
+          imagePullPolicy: {{ .Values.agents.image.pullPolicy | default "IfNotPresent" }}
+          env:
+            {{- include "kramerius.agents.env" . | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 30
+          resources:
+            {{- toYaml .Values.agents.resources | nindent 12 }}
+{{- end }}

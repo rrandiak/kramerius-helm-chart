@@ -6,6 +6,7 @@
 #
 # Key mapping:
 #   solrConfig.search             → solrSearchHost
+#   solrConfig.publicSearch       → solrSearchHost (kramerius-public only, when set)
 #   solrConfig.searchUseComposite → solrSearch.useCompositeId
 #   solrConfig.processing         → solrProcessingHost
 #   solrConfig.sdnnt              → solrSdnntHost
@@ -20,6 +21,13 @@ solrConfig:
   # Required — Kramerius will not start without a valid search endpoint.
   # Example: "http://solr.infra.svc.cluster.local:8983/solr/kramerius"
   search: ""
+
+  # Optional search collection URL for kramerius-public only, e.g. a filtering
+  # proxy in front of Solr for the public search API. Curator and workers keep
+  # using `search`, so indexing does not go through it.
+  # Empty: kramerius-public uses `search` too.
+  # Example: "http://solr-guard.infra.svc.cluster.local:8983/solr/kramerius"
+  publicSearch: ""
 
   # Set to true when the search collection uses composite (sharding) IDs,
   # which is the default for Solr Cloud deployments.

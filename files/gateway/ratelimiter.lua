@@ -153,9 +153,9 @@ function _M.on_access()
     return
   end
 
-  -- 2. optional username resolution
+  -- 2. optional username resolution, only while a profile can match on it
   local req_username = nil
-  if RC.user_resolution.enabled then
+  if RC.user_resolution.enabled and cfg.needs_username then
     req_username = common.resolve_username(
       RC.user_resolution.cache_ttl,
       RC.user_resolution.url,

@@ -1,0 +1,72 @@
+# kramerius-agents — agent documents (llms.txt, API guide, OpenAPI spec, Agent Skill) and
+# the MCP server over the public client API. https://github.com/moravianlibrary/kramerius-agents
+#
+# The gateway serves both on the API host, so its rate limits, access logs and terms-of-service
+# link apply; no Ingress of their own. The documents are rendered by an init container of the
+# gateway pod (`kramerius-agents render`), so they need no running service; /mcp goes to the
+# MCP Deployment.
+
+agents:
+  # Agent documents on the gateway.
+  enabled: false
+
+  # The MCP server: Deployment, Service and /mcp on the gateway.
+  mcp:
+    enabled: true
+
+  # Stateless; any replica answers any request.
+  replicas: 2
+
+  image:
+    # No public registry yet: build with `make image` in kramerius-agents and push.
+    repository: kramerius-agents
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+    pullSecret: ""
+
+  # The library's name as agents see it in llms.txt, the docs and the MCP instructions. Required.
+  libraryName: ""
+
+  # Where the service is reachable from outside. Empty: https://<networking.api.host>.
+  publicUrl: ""
+
+  # Kramerius client API as agents see it, in links; must end with /api/client/v7.0.
+  # Empty: <publicUrl>/search/api/client/v7.0.
+  krameriusApiUrl: ""
+
+  # The same API as the service and the render call it. Empty: the gateway's Service, inside the
+  # cluster: no round trip through the ingress, but its rate limits, bans and logs still apply.
+  krameriusUpstreamUrl: ""
+
+  # Web client base URL; item links are <url>/uuid/<pid>. Required.
+  # Example: https://www.digitalniknihovna.cz/mzk
+  webClientUrl: ""
+
+  # Browser Origins allowed to call /mcp. Empty allows only requests without an Origin
+  # (server-side MCP clients such as Claude, ChatGPT or Claude Code).
+  mcpAllowedOrigins: []
+
+  # Secret sent as X-Kramerius-Client-Token with every Kramerius call, so a gateway profile can
+  # recognise the service (management client: match that header). Optional; empty sends none.
+  # Generate: openssl rand -hex 32. Or keep it in existingSecret, under the key client-token.
+  clientToken: ""
+  existingSecret: ""
+
+  # Terms of use the service links to (TERMS_URL). Empty: gateway.termsOfServiceUrl.
+  termsUrl: ""
+
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 512Mi
+
+  # The gateway's init container that renders the documents.
+  render:
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        memory: 256Mi

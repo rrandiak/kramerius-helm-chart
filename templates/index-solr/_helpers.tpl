@@ -9,9 +9,11 @@ Referenced by kramerius.configurationProperties.baseContent in root _helpers.tpl
 Solr configuration.properties property map from root `solrConfig`.
 Returns a JSON-encoded map consumed by kramerius.configurationProperties.section.
 All keys are emitted even if empty, so operators can see what's set vs. blank.
+Dict: root, public (true for kramerius-public, which then prefers solrConfig.publicSearch).
 
 Key mapping (values.yaml → configuration.properties):
   solrConfig.search               → solrSearchHost
+  solrConfig.publicSearch         → solrSearchHost (kramerius-public only, when set)
   solrConfig.searchUseComposite   → solrSearch.useCompositeId
   solrConfig.processing           → solrProcessingHost
   solrConfig.sdnnt                → solrSdnntHost
@@ -23,10 +25,14 @@ Key mapping (values.yaml → configuration.properties):
   solrConfig.clientConfig.*       → solr.apache.client.*
 */}}
 {{- define "kramerius.solrConfigurationPropertyMap" -}}
-{{- $root := . }}
+{{- $root := .root }}
 {{- $s := $root.Values.solrConfig | default dict }}
+{{- $search := default "" $s.search }}
+{{- if and .public $s.publicSearch }}
+{{- $search = $s.publicSearch }}
+{{- end }}
 {{- $out := dict
-  "solrSearchHost"             (default "" $s.search)
+  "solrSearchHost"             $search
   "solrSearch.useCompositeId"  (default false $s.searchUseComposite)
   "solrProcessingHost"         (default "" $s.processing)
   "solrSdnntHost"              (default "" $s.sdnnt)
@@ -62,9 +68,10 @@ Key mapping (values.yaml → configuration.properties):
 Render Solr section as configuration.properties part.
 Also validates CDK requirements: when cdk.enabled=true, updates and reharvest
 must both be set.
+Dict: root, public (see kramerius.solrConfigurationPropertyMap).
 */}}
 {{- define "kramerius.configurationProperties.solrSection" -}}
-{{- $root := . }}
+{{- $root := .root }}
 {{- $cdk := $root.Values.cdk | default dict }}
 {{- $s := $root.Values.solrConfig | default dict }}
 {{- if ($cdk.enabled | default false) }}
@@ -72,6 +79,6 @@ must both be set.
 {{- fail "solrConfig.updates and solrConfig.reharvest are required when cdk.enabled=true" }}
 {{- end }}
 {{- end }}
-{{- $solr := fromJson (include "kramerius.solrConfigurationPropertyMap" $root) }}
+{{- $solr := fromJson (include "kramerius.solrConfigurationPropertyMap" (dict "root" $root "public" .public)) }}
 {{- include "kramerius.configurationProperties.section" (dict "title" "Solr" "map" $solr) }}
 {{- end }}

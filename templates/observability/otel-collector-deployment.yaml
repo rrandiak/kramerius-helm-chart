@@ -20,6 +20,8 @@ spec:
       labels:
         app.kubernetes.io/name: {{ include "kramerius.observability.otelCollectorName" . }}
         app.kubernetes.io/component: observability
+      annotations:
+        checksum/otel-collector-config: {{ include "kramerius.checksum.otelCollectorPod" . | quote }}
     spec:
       {{- if (($collector.image | default dict).pullSecret) }}
       imagePullSecrets:
@@ -30,6 +32,9 @@ spec:
           image: {{ (default "otel/opentelemetry-collector-contrib" ($collector.image | default dict).repository) }}:{{ (default "0.104.0" ($collector.image | default dict).tag) }}
           imagePullPolicy: {{ default "IfNotPresent" (($collector.image | default dict).pullPolicy) }}
           args: ["--config=/etc/otel/collector.yaml"]
+          envFrom:
+            - secretRef:
+                name: {{ include "kramerius.observability.clickhouseSecretName" . }}
           ports:
             - name: otlp-grpc
               containerPort: 4317

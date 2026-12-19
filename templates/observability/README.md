@@ -13,19 +13,31 @@ in the Kramerius stack.
 ```mermaid
 flowchart TD
   GW[Gateway Pod
-nginx access log] --> VEC[Vector sidecar
+nginx access log + traceparent] --> VEC[Vector sidecar
 parse / GeoIP enrich / route]
-  VEC --> CH[ClickHouse StatefulSet
-columnar event storage]
+  VEC --> CH[(ClickHouse
+nginx_access_logs
+otel_traces / otel_logs / otel_metrics_*)]
+
+  TOM[Tomcat apps
+OTEL javaagent
+traces / logs / metrics] -->|OTLP gRPC :4317| COL[OTEL Collector
+tail sampling on traces only]
+  COL -->|clickhouse exporter :9000| CH
+
   CH --> HDX[HyperDX Deployment
 dashboards / query UI]
+  CH --> MCP[mcp-clickhouse
+read-only MCP server
+3 tools over SQL]
   HDX --> ING[Ingress
-hyperdx.k7.example.com optional]
-
-  TOM[Tomcat apps OTEL javaagent] --> COL[OTEL Collector Deployment
-optional, tail sampling]
-  COL --> OTLP[ClickHouse OTLP receiver :4317]
+hyperdx.k7.example.com]
+  MCP --> ING2[Ingress
+mcp.k7.example.com]
 ```
+
+The gateway propagates a `traceparent` built from `$request_id`, so
+`nginx_access_logs.trace_id` joins to `otel_traces.TraceId` and `otel_logs.TraceId`.
 
 ## Kubernetes Resources
 
@@ -36,13 +48,18 @@ optional, tail sampling]
 | StatefulSet | `clickhouse` | Columnar storage; partitioned tables |
 | Deployment | `hyperdx` | Dashboard and query UI |
 | Deployment | `otel-collector` | Optional OTLP trace processor and tail sampler |
+| Deployment | `mcp-clickhouse` | Optional read-only MCP server over ClickHouse |
 | ConfigMap | `vector-config` | VRL transform pipeline |
 | ConfigMap | `otel-collector-config` | Collector pipeline (generated or custom) |
 | ConfigMap | `geoip-scripts` | `download-geoip.sh` used by init Job and updater CronJob |
 | Service | `clickhouse` | ClusterIP HTTP (8123) and native (9000) ports |
 | Service | `hyperdx` | ClusterIP port 8080 |
 | Service | `otel-collector` | ClusterIP OTLP gRPC (4317), when collector enabled |
+| Service | `mcp-clickhouse` | ClusterIP port 8000, when MCP enabled |
+| Secret | `mcp-clickhouse` | Bearer token + read-only ClickHouse password |
 | PersistentVolumeClaim | `clickhouse-data` | Analytics event storage |
+| Job (hook) | `clickhouse-maintenance` | Every install and upgrade, idempotent: schema, column comments, curated views, `mcp_reader` role and `mcp` user, per-signal retention. See [ClickHouse maintenance job](#clickhouse-maintenance-job) |
+| ConfigMap | `clickhouse-maintenance` | The SQL files and `clickhouse-maintenance.sh` the Job runs |
 | Job | `geoip-init` | Hook (post-install only): downloads both MMDB files on first deploy |
 | CronJob | `geoip-updater` | Monthly refresh of MMDB files (default: 5th at 04:00) |
 
@@ -79,6 +96,61 @@ Key analytics dimensions targeted:
 - Referer and user-agent breakdowns
 - SLA-style aggregations (error budget burn rate)
 
+### Credentials
+
+The ClickHouse admin credentials reach every consumer — ClickHouse itself,
+HyperDX, the gateway's Vector sidecar, the OTEL collector and the maintenance
+Job — through one Secret, `clickhouse-credentials`, with keys
+`CLICKHOUSE_USER` and `CLICKHOUSE_PASSWORD`. Those are the names all of them
+read natively: Vector and the collector substitute `${CLICKHOUSE_PASSWORD}` /
+`${env:CLICKHOUSE_PASSWORD}` into their config, and `clickhouse client` reads
+them itself, so no pod spec, ConfigMap or command line carries the password.
+The HyperDX API key gets the same treatment in the `hyperdx` Secret
+(`HYPERDX_API_KEY`).
+
+```yaml
+observability:
+  clickhouse:
+    existingSecret: clickhouse-admin   # keys CLICKHOUSE_USER, CLICKHOUSE_PASSWORD
+  hyperdx:
+    existingSecret: hyperdx-api        # key HYPERDX_API_KEY
+```
+
+Prefer `existingSecret` in production. A Secret the chart renders is still
+stored, base64-encoded, in the `kubectl.kubernetes.io/last-applied-configuration`
+annotation by client-side apply, so anyone who can read the Secret object's
+metadata can read the password. Changing `user`/`password` in values rolls
+every consumer through a checksum; after rotating an `existingSecret`, restart
+ClickHouse, HyperDX, the collector and the gateway yourself.
+
+### Retention
+
+`observability.clickhouse.retentionDays` is the fallback; `retention` splits it per
+signal, because one number is wrong in both directions once logs and metrics exist —
+90 days of DEBUG logs is expensive, and 90 days of metrics is too short to compare
+against last quarter.
+
+```yaml
+observability:
+  clickhouse:
+    retentionDays: 90      # fallback for anything not named below
+    retention:
+      accessLogs: 90
+      traces: 14           # bulkiest signal; raw spans are for live investigation
+      logs: 30
+      metrics: 400         # cheap, and the only signal worth year-over-year
+```
+
+Omit a key to fall back to `retentionDays`; `0` is a valid explicit value and
+removes the TTL. The collector creates the `otel_*` tables with these values, but it
+only does so once, so `clickhouse-maintenance` re-applies them with `MODIFY TTL` to any
+existing table whose TTL differs — the chart does not own the DDL of the
+collector-created tables, so that is the only way to change their retention after
+creation. Tables that already match are left alone, because `MODIFY TTL` rewrites every
+part of the table.
+
+Lowering a retention deletes the data now outside it on the next deploy.
+
 ### GeoIP Enrichment
 
 GeoIP enrichment is always active when `observability.enabled=true`. Two
@@ -98,50 +170,196 @@ The `nginx_access_logs` ClickHouse table schema:
 ```sql
 CREATE TABLE default.nginx_access_logs
 (
-    timestamp        DateTime64(3),
-    remote_addr      String,
-    is_private_ip    Bool                   DEFAULT false,
-    request_method   LowCardinality(String),
-    request_uri      String,
-    path             String,
-    query_params     String                 DEFAULT '',
-    endpoint         LowCardinality(String) DEFAULT 'unknown',
-    status           UInt16,
-    body_bytes_sent  UInt64,
-    response_time_ms UInt32,
-    http_referer     String,
-    http_user_agent  String,
+    timestamp                 DateTime64(3),
+    remote_addr               String,
+    is_private_ip             Bool                   DEFAULT false,
+    request_method            LowCardinality(String),
+    request_uri               String,
+    path                      String,
+    query_params              String                 DEFAULT '',
+    endpoint                  LowCardinality(String) DEFAULT 'unknown',
+    status                    UInt16,
+    body_bytes_sent           UInt64,
+    response_time_ms          UInt32,
+    http_referer              String,
+    http_user_agent           String,
 
-    continent_code   LowCardinality(String) DEFAULT '',
-    country_code     LowCardinality(String) DEFAULT '',
-    city_name        String                 DEFAULT '',
-    organization     String                 DEFAULT '',
+    continent_code            LowCardinality(String) DEFAULT '',
+    country_code              LowCardinality(String) DEFAULT '',
+    city_name                 String                 DEFAULT '',
+    organization              String                 DEFAULT '',
+    actor                     LowCardinality(String) DEFAULT '',
+    rl_client                 String                 DEFAULT '',  -- added in chart 1.3.3
 
-    actor            LowCardinality(String) DEFAULT '',  -- matched gateway profile, '' if none
-    rl_client        String                 DEFAULT ''   -- address used for rate limiting
+    -- added in chart 1.4.0
+    trace_id                  String                 DEFAULT '',
+    upstream_response_time_ms UInt32                 DEFAULT 0,
+    upstream_addr             String                 DEFAULT '',
+    upstream_status           UInt16                 DEFAULT 0,
+    cache_status              LowCardinality(String) DEFAULT '',
+
+    -- client fingerprint, added in chart 1.4.0 (see "Finding botnets" below)
+    request_length            UInt32                 DEFAULT 0,
+    http_accept               LowCardinality(String) DEFAULT '',
+    http_accept_language      LowCardinality(String) DEFAULT '',
+    http_accept_encoding      LowCardinality(String) DEFAULT '',
+    http_sec_ch_ua            LowCardinality(String) DEFAULT '',
+    http_sec_ch_ua_mobile     LowCardinality(String) DEFAULT '',
+    http_sec_ch_ua_platform   LowCardinality(String) DEFAULT '',
+    http_sec_fetch_site       LowCardinality(String) DEFAULT '',
+    http_sec_fetch_mode       LowCardinality(String) DEFAULT '',
+    http_sec_fetch_dest       LowCardinality(String) DEFAULT '',
+    http_x_forwarded_for      String                 DEFAULT '',
+    has_cookie                Bool                   DEFAULT false,
+    header_names              String                 DEFAULT '',
+    hdr_fp                    LowCardinality(String) DEFAULT '',
+    extra_headers             Map(LowCardinality(String), String) DEFAULT map()
 )
 ENGINE = MergeTree()
 PARTITION BY toDate(timestamp)
 ORDER BY (timestamp, status)
-TTL toDateTime(timestamp) + INTERVAL <retentionDays> DAY;
+TTL toDateTime(timestamp) + INTERVAL <retention.accessLogs> DAY;
 ```
 
 `rl_client` is the address used for rate limiting: the reader IP from `CDK-TOKEN-PARAMETERS` when the
 request came from a trusted proxy, otherwise `remote_addr` (empty for rows that skip rate limiting).
-It was added in 1.3.3. The `clickhouse-init` Job is not a Helm hook and does not run again on
-upgrade, so on an existing installation run this before rolling out the new gateway config:
+
+### Finding botnets
+
+A crawler fleet spread over thousands of addresses rotates IPs and User-Agents,
+but not the HTTP library it runs on: the set of headers it sends and their exact
+values stay the same. Every access-log row therefore carries the client's
+fingerprint:
+
+- `header_names` — the names of the headers the client sent, sorted, without
+  those the ingress adds (`gateway.accessLog.fingerprintIgnoreHeaders`).
+- `hdr_fp` — MD5 of `header_names` plus the exact `Accept`, `Accept-Language`
+  and `Accept-Encoding`. The cohort key: same library, same configuration.
+- `Accept*`, `Sec-CH-UA*` and `Sec-Fetch-*` verbatim. Current browsers send
+  `Sec-Fetch-*` on every request and Chromium sends `Sec-CH-UA`; scripts almost
+  never do, so a Chrome User-Agent without them is a forged one.
+- `has_cookie` — whether a cookie was sent; its value is never logged.
+- `http_x_forwarded_for` — the chain as received, to spot open proxies and
+  forged headers. `request_length` — request size in bytes.
+- `extra_headers` — any header listed in `gateway.accessLog.extraHeaders`, as a
+  Map (`extra_headers['dnt']`). Credentials are refused at render time. A TLS
+  fingerprint (JA3/JA4) can only be computed where TLS ends; if an edge in front
+  forwards one as a header, list it here.
+
+`v_header_cohorts_1h` groups by `hdr_fp` per hour with distinct IPs, ASNs,
+countries, User-Agents and endpoints, plus the share rejected, with a cookie
+and with `Sec-Fetch-*`:
 
 ```sql
-ALTER TABLE default.nginx_access_logs ADD COLUMN IF NOT EXISTS rl_client String DEFAULT '';
+SELECT hdr_fp, sum(requests) AS requests, max(ips) AS ips, max(asns) AS asns,
+       any(sample_user_agent), any(header_names)
+FROM default.v_header_cohorts_1h
+WHERE hour >= now() - INTERVAL 1 DAY
+GROUP BY hdr_fp
+HAVING ips >= 100
+ORDER BY ips DESC LIMIT 20;
 ```
+
+One fingerprint shared by hundreds of addresses across many ASNs, with no cookie
+and no `Sec-Fetch-*`, is a fleet. Many browsers share a fingerprint too, so
+check that `endpoints` is narrow and `asns` broad before treating it as one.
+
+Every column carries a `COMMENT` describing its unit and any caveat. That is not
+decoration: `mcp-clickhouse`'s `list_tables` returns the comments, so they are the
+only schema documentation an LLM client ever reads.
+
 
 Dashboards in HyperDX are greenfield for this migration.
 
-### OpenTelemetry Distributed Tracing
+### OpenTelemetry — traces, logs and metrics
 
-OTEL tracing is configured under `observability.otel`. With
+OTEL is configured under `observability.otel`. With
 `observability.otel.collector.enabled=true`, agents export to the in-cluster
-collector, which can apply tail sampling and then forward to ClickHouse.
+collector, which applies tail sampling to traces and forwards all three signals
+to ClickHouse.
+
+#### Signals
+
+`observability.otel.signals` is the chart-wide default; each per-component block
+may override any subset via its own `signals:` key (deep merge, component wins).
+A single helper resolves both, so the three signals cannot drift between
+components.
+
+| Signal | Table | Default | Notes |
+|---|---|---|---|
+| traces | `otel_traces` | on | Tail-sampled in the collector |
+| logs | `otel_logs` | off | Never sampled; largest volume increase available here |
+| metrics | `otel_metrics_gauge`, `_sum`, `_histogram`, … | off | Cheapest signal; the only one worth a year of retention |
+
+The collector renders a `logs` or `metrics` pipeline when **any** instrumented
+component enables that signal — not only when the chart-wide default does.
+Otherwise a per-component override would produce telemetry the collector then
+drops.
+
+Two things gate logs that are easy to miss:
+
+- **`logging.properties` is the outer gate.** The appender instrumentation
+  exports what the logging framework *emits*. This chart mounts
+  `loggingProperties` (falling back to `defaultLoggingProperties`) over Tomcat's
+  own `logging.properties`, and both default to `""` — an empty file. Until that
+  is set to something sensible, `signals.logs.enabled: true` may produce very
+  little. Check the `ScopeName` values in `otel_logs` on first deploy before
+  narrowing anything.
+- **Tomcat's own log files are not collected.** `/usr/local/tomcat/logs` is
+  mounted to an NFS/PVC volume on public, curator, process-manager and every
+  worker group, and nothing reads it. The OTEL appender route is the only path
+  from JVM logs into ClickHouse in this chart.
+
+#### Pre-sampling aggregates (spanmetrics)
+
+`observability.otel.collector.spanMetrics.enabled` (default **true**) adds the
+`spanmetrics` connector on a pipeline with **no sampler**, alongside the sampled
+one that writes raw spans:
+
+```
+otlp ──┬─► memory_limiter ─► tail_sampling ─► batch ─► clickhouse      (otel_traces, sampled)
+       └─► memory_limiter ─────────────────────────► spanmetrics ─┐
+                                                                  ├─► clickhouse/metrics
+                                          otlp metrics ───────────┘
+```
+
+This exists because tail sampling and counting are incompatible. The sampler
+keeps all errors, all slow traces and a small percentage of the rest — correct
+for triage, fatal for "how many storage reads does one request cause", which is
+the shape of the bug class upstream #1339 belongs to. A generic SQL client has no
+way to tell it is reading a sample.
+
+Measured on a synthetic run of 402 spans through this exact config: `otel_traces`
+received **2**, the connector counted **402**.
+
+| Metric | Table | Type |
+|---|---|---|
+| `traces.span.metrics.calls` | `otel_metrics_sum` | Delta sum |
+| `traces.span.metrics.duration` | `otel_metrics_histogram` | Delta histogram, **milliseconds** |
+
+Details that matter when querying:
+
+- **Delta temporality**, not cumulative — so an exact count over any window is a
+  plain `sum()`, not a windowed difference.
+- **Duration is in milliseconds.** `otel_traces.Duration` is nanoseconds.
+- Dimensions are `service.name`, `span.name`, `span.kind`, `status.code` from the
+  connector, plus whatever is listed in `spanMetrics.dimensions`. Each added
+  dimension multiplies series cardinality — never add anything unbounded such as
+  a URL or a PID.
+- **Exemplars are on**, so a histogram bucket carries `TraceId`s pointing back at
+  real spans in `otel_traces` while they are still inside the 14-day window.
+- `Min`/`Max` are **not** populated on explicit-bucket histograms; those columns
+  are always 0, which is why `v_span_latency_5m` has no max column. For the true
+  tail use `v_slow_traces` — tail sampling keeps every slow trace, so it is the
+  right table for the worst case and the wrong one for counting.
+
+This is also what makes `retention.traces: 14` a safe trade: the exact aggregates
+survive at `retention.metrics` (400 days) while raw spans expire.
+
+`service.version` is set from each component's `image.tag`, and
+`deployment.environment` from `observability.environment`. Both land as resource
+attributes, which is what makes `v_release_compare` — "did this regression start
+with the 7.2.2 rollout" — answerable in SQL.
 
 #### Data flow
 
@@ -248,34 +466,317 @@ You can override the entire collector config via `observability.otel.collector.c
 
 #### Querying traces in ClickHouse
 
+Spans are written by the collector's `clickhouse` exporter to `default.otel_traces`.
+(Not `system.opentelemetry_span_log` — that is ClickHouse's own internal span log for
+queries against ClickHouse itself, and is unrelated to the JVM agents.)
+
 ```sql
--- Recent slow spans for kramerius-public
+-- Recent slow spans for kramerius-public. Duration is NANOSECONDS.
 SELECT
-    service_name,
-    span_name,
-    attribute['http.url'] AS url,
-    duration_ns / 1e6     AS duration_ms
-FROM system.opentelemetry_span_log
-WHERE service_name = 'kramerius-public'
-  AND finish_date >= today() - 1
-  AND duration_ns > 500000000   -- > 500 ms
-ORDER BY finish_time_us DESC
+    ServiceName,
+    SpanName,
+    SpanAttributes['http.url'] AS url,
+    Duration / 1e6             AS duration_ms
+FROM default.otel_traces
+WHERE ServiceName = 'kramerius-public'
+  AND Timestamp >= now() - INTERVAL 1 DAY
+  AND Duration > 500000000
+ORDER BY Timestamp DESC
 LIMIT 50;
 
--- Error rate by component over the last hour
+-- Error rate by component over the last hour.
+-- Ratios are safe on a sampled table; raw counts are not.
 SELECT
-    service_name,
-    countIf(status_code = 2) AS errors,
-    count()                  AS total,
-    round(errors / total * 100, 2) AS error_pct
-FROM system.opentelemetry_span_log
-WHERE finish_date >= today()
-  AND finish_time_us >= now() - INTERVAL 1 HOUR
-GROUP BY service_name
+    ServiceName,
+    countIf(StatusCode = 'STATUS_CODE_ERROR')      AS errors,
+    count()                                        AS total,
+    round(errors / total * 100, 2)                 AS error_pct
+FROM default.otel_traces
+WHERE Timestamp >= now() - INTERVAL 1 HOUR
+GROUP BY ServiceName
 ORDER BY error_pct DESC;
 ```
 
+**`otel_traces` is tail-sampled** — all errors, all slow traces, and a small
+percentage of the rest. Never count requests from it; count them from
+`nginx_access_logs`, which is complete. The same warning is in the table's column
+comments and in `default.schema_notes`, because a generic SQL client has no other
+way to know.
+
+### Correlating the gateway with the application
+
+`nginx_access_logs.trace_id` joins to `otel_traces.TraceId` and `otel_logs.TraceId`.
+
+The gateway's `$request_id` is already 16 random bytes hex-encoded — exactly a W3C
+trace-id. `gateway_common.set_traceparent()` reads it once in the `access_by_lua`
+phase and writes both `$trace_id` (logged) and `$traceparent` (sent upstream); the
+javaagent's default propagator adopts that as the parent of every span it emits.
+
+The single read matters. nginx only caches a variable it has *indexed* — one that
+appears in a directive — and an uncached read of `$request_id` mints fresh random
+bytes each time. Logging `$request_id` directly instead of `$trace_id` would work
+only for as long as `$request_id` stayed in the `log_format`, and would break
+silently otherwise.
+
+Any `traceparent` the client sent is overwritten: at the edge it is untrusted input.
+
+```sql
+-- Gateway view and application view of the same request
+SELECT
+    a.timestamp, a.endpoint, a.status,
+    a.response_time_ms          AS gateway_ms,
+    a.upstream_response_time_ms AS app_ms,
+    a.upstream_addr             AS served_by,
+    t.SpanName, t.Duration / 1e6 AS span_ms
+FROM default.nginx_access_logs AS a
+LEFT JOIN default.otel_traces AS t ON t.TraceId = a.trace_id
+WHERE a.timestamp >= now() - INTERVAL 1 HOUR
+  AND a.trace_id != ''
+ORDER BY a.response_time_ms DESC
+LIMIT 20;
+```
+
+`response_time_ms - upstream_response_time_ms` separates "the app got slow" from
+"the app is fine and requests are queueing at the gateway" — a different incident
+with a different first move, and indistinguishable before 1.4.0.
+
+## mcp-clickhouse — read-only MCP server
+
+`observability.mcp.enabled=true` deploys
+[`mcp-clickhouse`](https://github.com/ClickHouse/mcp-clickhouse), so an MCP client
+(Claude Code, an IDE) can query the telemetry directly over streamable HTTP.
+
+Image: `ghcr.io/clickhouse/mcp-clickhouse` — versioned tags, multi-arch. Not Docker
+Hub `mcp/clickhouse`, which publishes only `latest` and lags a long way behind.
+
+### The schema is the tool surface
+
+The server exposes exactly **three** tools — `run_query`, `list_databases`,
+`list_tables`. There is nowhere to put domain logic, so everything a client needs
+to know has to live in ClickHouse itself:
+
+| Mechanism | Created by | Why |
+|---|---|---|
+| `v_*` views | `clickhouse-maintenance` | Pin the schema so a client cannot invent columns; make the common question one cheap call |
+| Column `COMMENT`s | `clickhouse-maintenance` | Returned verbatim by `list_tables`. Carry units (ms vs ns) and the sampling warning |
+| `default.schema_notes` | `clickhouse-maintenance` | Time columns, join keys, units, retention, and "never count from `otel_traces`" |
+
+Views that depend on collector-created tables (`otel_traces`, `otel_logs`) are
+created only once those tables exist. The exporter creates them when the
+collector starts, and `clickhouse-maintenance` waits for them
+(`observability.clickhouse.maintenance.tableWaitSeconds`, default 300) before
+creating the views; anything still missing is reported in its log and created
+by the next deploy.
+
+| View | Answers |
+|---|---|
+| `v_endpoint_latency_5m` | p50/p95/p99, request rate, error ratio per endpoint, 5-minute buckets |
+| `v_error_budget` | Hourly failure ratio per endpoint |
+| `v_upstream_balance` | Requests and latency per upstream pod — sticky-balancer hot-spotting |
+| `v_cache_effectiveness` | Cache hit ratio per endpoint |
+| `v_header_cohorts_1h` | Per header fingerprint and hour: distinct IPs, ASNs, User-Agents — botnet cohorts |
+| `v_slow_traces(from, to)` | Root spans joined back to the complete access log on `trace_id` |
+| `v_span_fanout(from, to)` | Spans and distinct span names per trace — the fan-out / N+1 detector |
+| `v_span_latency_5m` | **Exact, pre-sampling** call counts and latency histogram per service × span × route |
+| `v_span_call_rate` | **Exact** call and error counts per span |
+| `v_release_compare` | Any span metric split by `service.version`, for before/after a deploy |
+| `v_logs_errors` | `otel_logs` at ERROR and above, grouped by exception type |
+
+`v_slow_traces` and `v_span_fanout` are parameterized views. Without a range they
+would read `otel_traces` in full — a join's right side and a pre-aggregation see
+no outer `WHERE` — so the range is a required argument:
+
+```sql
+SELECT * FROM default.v_slow_traces(from = '2026-11-20 10:00:00', to = '2026-11-20 11:00:00')
+ORDER BY duration_ms DESC LIMIT 20;
+```
+
+### Access control
+
+The server connects as a dedicated ClickHouse user, **not** the admin account the
+rest of the stack uses:
+
+- role `mcp_reader`: `GRANT SELECT` on `default` and `system`, with
+  `system.users` revoked. Nothing else.
+- settings profile `mcp_profile`: `max_execution_time`, `max_result_rows`,
+  `max_result_bytes`, `max_rows_to_read`, `max_memory_usage` — as constraints
+  (`MIN 1 MAX n`), so a query cannot lift them with `SETTINGS … = 0`, even when
+  sent directly with the `mcp` credentials rather than through the MCP server.
+- quota `mcp_quota`: 1000 queries and 1800 execution-seconds per hour.
+
+The grants are the boundary. `CLICKHOUSE_ALLOW_WRITE_ACCESS=false` and the
+per-query `readonly=1` the server sends are a second layer, and upstream is
+explicit that they are best-effort.
+
+The role needs SQL-driven access management, so the ClickHouse StatefulSet gets
+`CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1` when MCP is enabled. Note the variable
+name — the image entrypoint reads `CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT`, not
+`CLICKHOUSE_ACCESS_MANAGEMENT`.
+
+Profile, role and quota live in `mcp-access.sql`, a separate maintenance step
+from the schema: `clickhouse client --queries-file` stops at the first failing
+statement, so a failure there must not cost the views. Each object is created if
+missing and then `ALTER`ed, so a changed `queryTimeout` reaches an existing
+installation on the next deploy.
+
+The `mcp` user itself is created by the `clickhouse-maintenance` Job, which
+reads the password from the Secret rather than the ConfigMap, so it never
+appears in plaintext alongside the DDL. It re-sets the password on every
+deploy. Rotating the chart-managed password is a deploy anyway and also
+restarts the mcp-clickhouse pod through its checksum; after rotating an
+`existingSecret`, sync or upgrade the release and restart the Deployment.
+
+### Host allowlist
+
+`CLICKHOUSE_MCP_ALLOWED_HOSTS` is **mandatory**: the server binds `0.0.0.0` and
+refuses to infer a public Host from a wildcard bind, so without it every request
+is rejected with `421`. The chart emits loopback, the Service DNS names and
+`networking.mcp.host`; add anything else to `observability.mcp.extraAllowedHosts`.
+Only exact (`mcp.example.com`) and any-port (`localhost:*`) forms are accepted —
+there is no wildcarding of the domain part.
+
+### Probes
+
+Unlike the other observability workloads this Deployment has probes, because
+`/health` is unauthenticated, exempt from Host validation, and returns 503 when
+ClickHouse is unreachable — so readiness reports a bad password as `NotReady`
+instead of as a confusing tool error. Liveness is a TCP check, not `/health`:
+restarting this pod does not fix a ClickHouse outage.
+
+The readiness probe has one consequence for plain Helm: `helm install|upgrade
+--wait` (and `--atomic`) waits for every Deployment to be Ready *before* running
+post-install/post-upgrade hooks, while this pod becomes Ready only after the
+`clickhouse-maintenance` hook has created the `mcp` user. On the first deploy
+that enables MCP, run without `--wait`, or enable MCP in a second upgrade.
+ArgoCD is unaffected: it runs the hook as a Sync hook.
+
+### Connecting
+
+By default the server is ClusterIP only:
+
+```bash
+kubectl port-forward svc/mcp-clickhouse 8000:8000
+# then http://localhost:8000/mcp
+```
+
+With `networking.mcp.host` set, it is also exposed through an Ingress/HTTPRoute:
+
+```bash
+claude mcp add --transport http kramerius-ch \
+  https://mcp.k7.example.com/mcp \
+  --header "Authorization: Bearer $TOKEN"
+```
+
+The MCP endpoint is `/mcp`; `/health` is separate and needs no token.
+
+### Security note
+
+The chart has no ingress-level auth by design. When the MCP host is exposed, the
+bearer token in `observability.mcp.authToken` is the only thing between the
+internet and the telemetry database. To put an OIDC proxy in front, add the
+auth-url / auth-signin annotations to `networking.mcp.annotations`.
+
+## System log tables
+
+ClickHouse keeps its own telemetry in `system.*` tables (`text_log`, `trace_log`,
+`metric_log`, `asynchronous_metric_log`, `latency_log`, `query_log`, `part_log`, …).
+The server image enables them and creates them **without a TTL**, so they grow without
+bound. Two effects, both observed on this deployment:
+
+- On an instance with little query traffic, the merges needed to maintain these tables
+  become the dominant CPU consumer — a development instance holding 6 MiB of telemetry
+  had accumulated **162 GiB** of `system.*` data and ran 30+ concurrent merges
+  continuously, none of them touching actual data.
+- `system.text_log` is a copy of the server log, and the image default log level is
+  `trace`, so it grows fastest of all — ~6,500 rows/minute on an otherwise idle server.
+
+`observability.clickhouse.systemLogs` renders `config.d/system-logs.xml` to bound them:
+
+```yaml
+observability:
+  clickhouse:
+    systemLogs:
+      level: information     # image default is "trace"
+      textLog: false         # renders <text_log remove="1"/>
+      retention:             # days; 0 disables the TTL for that table
+        traceLog: 3
+        metricLog: 7
+        asynchronousMetricLog: 7
+        latencyLog: 7
+        queryLog: 14
+        partLog: 14
+```
+
+### Existing instances — one-time manual cleanup
+
+**A `system_log` config only takes effect when ClickHouse CREATES the table.** Existing
+tables keep the definition they were created with. On the first restart after these
+values change, the server **renames** each mismatched table to `<name>_0` and creates a
+fresh one. The renamed copy keeps all its data, receives no writes, and is covered by no
+TTL. `<text_log remove="1"/>` similarly stops the server writing `text_log` but leaves
+the existing table on disk.
+
+The backlog of an existing instance therefore moves into those copies on the restart,
+and dropping them is all the cleanup needed. The chart does not do this for you — it
+drops tens of GiB, so it is a step to take deliberately, once, **after** the first
+deploy that introduces `systemLogs` (and again after any later change to it, since that
+renames the affected tables again):
+
+```sql
+-- 1. What is left over. Renamed copies end in _<N>; text_log is dead when textLog: false.
+SELECT name, formatReadableSize(total_bytes) AS size
+FROM system.tables
+WHERE database = 'system'
+  AND (match(name, '_log_[0-9]+$') OR name = 'text_log')
+  AND engine LIKE '%MergeTree'
+ORDER BY total_bytes DESC;
+
+-- 2. Drop them. The copies are routinely above the 50 GB max_table_size_to_drop
+--    guard, which is overridden for these statements only.
+DROP TABLE system.text_log_0  SYNC SETTINGS max_table_size_to_drop = 0;
+DROP TABLE system.trace_log_0 SYNC SETTINGS max_table_size_to_drop = 0;
+-- ... one per row above; include system.text_log itself when textLog: false
+```
+
+If a table you expect in step 1 is missing, the server has not flushed to it since the
+restart yet; `SYSTEM FLUSH LOGS` forces the rename. Server upgrades leave `_<N>` copies
+behind the same way, so the same query finds those too.
+
+Keep `query_log` and `part_log` unless disk is critical — they are the only record of
+what the instance has actually been doing.
+
 ## ClickHouse Maintenance
+
+### ClickHouse maintenance job
+
+Everything the chart changes inside ClickHouse goes through one Job,
+`clickhouse-maintenance` (`files/observability/clickhouse-maintenance.sh`). It is a hook
+— Helm `post-install,post-upgrade`, ArgoCD `Sync` — re-created on every deploy, and every
+step is idempotent, so the same Job serves install and upgrade. In order:
+
+| Step | Notes |
+|---|---|
+| `init.sql` — `nginx_access_logs` (with `ADD COLUMN IF NOT EXISTS` for upgrades), column comments, `schema_notes`, `mcp_reader` role, gateway views | |
+| `mcp` user and password | When MCP is enabled |
+| Trace, log and spanmetrics views | Waits up to `tableWaitSeconds` for the collector's tables |
+| Per-signal retention (`MODIFY TTL`) | Only for tables whose current TTL differs, since it rewrites every part |
+
+A failing step is logged as `FAILED: …` and the remaining steps still run; the Job then
+fails, and so does the deploy. The last run is kept until the next deploy replaces it:
+
+```
+kubectl -n <namespace> logs job/clickhouse-maintenance
+```
+
+Why a `Sync` hook rather than `PostSync`: PostSync waits for every resource to be healthy,
+and on a fresh install mcp-clickhouse stays NotReady until this Job creates its user.
+
+With plain Helm, the hook counts against `--timeout` (default 5m). The Job can wait up to
+5 minutes for ClickHouse plus `tableWaitSeconds` on a fresh install, so pass
+`--timeout 15m` there.
+
+System log cleanup is not part of this Job — see
+[Existing instances](#existing-instances--one-time-manual-cleanup).
 
 ### Check total disk usage
 
@@ -292,13 +793,27 @@ Returns the total on-disk size of all active ClickHouse parts (across all tables
 
 Size ClickHouse, Vector, and HyperDX per expected log and trace volume once those components are deployed. The gateway OpenResty pod defaults are documented in the `gateway` feature README.
 
+`mcp-clickhouse` is a thin proxy — the defaults (50m/128Mi request) are ample. It
+holds no data; the query cost lands on ClickHouse, bounded by `mcp_profile` and
+`mcp_quota`.
+
+Watch `system.parts` for the first week after enabling logs or metrics. That is the
+one change here whose storage cost can run away, which is why retention is split per
+signal (`observability.clickhouse.retention`) rather than sharing one number.
+
 ## Dependencies
 
 | Component | Protocol | Purpose |
 |---|---|---|
-| All pods (log sources) | stdout/stderr | Log collection input for Vector (or equivalent) |
-| `networking` (Ingress) | HTTP/HTTPS | Optional exposure for HyperDX UI |
+| `gateway` (OpenResty) | file on a shared tmpfs | The only log source Vector reads |
+| Tomcat workloads (OTEL javaagent) | OTLP gRPC :4317 | Traces, and logs/metrics when those signals are enabled |
+| `networking` (Ingress) | HTTP/HTTPS | Exposure for the HyperDX UI and the MCP endpoint |
 | Keycloak (optional) | HTTPS | Auth for HyperDX UI when integrated |
+
+**Other pods' stdout is not collected.** Vector runs as a sidecar on the gateway
+Deployment and reads one file; it is not a cluster-wide collector. Postgres, Redis,
+Hazelcast, ClickHouse, HyperDX, the collector itself and every Job log to stdout,
+where nothing picks them up.
 
 ## Notes
 
@@ -307,3 +822,6 @@ Size ClickHouse, Vector, and HyperDX per expected log and trace volume once thos
 - HyperDX is a self-hosted observability UI; authentication integration with Keycloak is optional and deployment-specific.
 - To adjust the GeoIP refresh schedule set `observability.vector.geoip.updater.schedule` (cron expression, default `"0 4 5 * *"`).
 - After a monthly MMDB refresh the new data only takes effect on the next pod restart (Vector caches MMDB files in memory at startup).
+- ClickHouse state is applied by the `clickhouse-maintenance` hook Job, re-created on every deploy. A plain Job is never re-run and cannot be patched, so changed DDL never reached an existing cluster without renaming it. Upgrading from a chart that had `clickhouse-init-<hash>` / `clickhouse-ttl-<hash>` Jobs: Helm removes them on upgrade, and ArgoCD does with pruning enabled; otherwise delete them.
+- Adding columns on an existing install is handled by `ALTER TABLE … ADD COLUMN IF NOT EXISTS` in `init.sql`. Rows written before the upgrade keep the column defaults (`trace_id = ''`, `upstream_status = 0`) and stay queryable.
+- `files/observability/Access Logs Dashboard.json` is a HyperDX export for manual import. No template references it.

@@ -72,6 +72,7 @@ spec:
           env:
 {{- include "kramerius.tomcatLogsPodNameEnv" . | nindent 12 }}
             {{- $curEnv := mergeOverwrite (deepCopy (.Values.krameriusCurator.env | default dict)) (.Values.krameriusCurator.shadowEnv | default dict) }}
+            {{- include "kramerius.requireTomcatPassword" (dict "env" $curEnv "path" "krameriusCurator.env.TOMCAT_PASSWORD") }}
             {{- range $k, $v := $curEnv }}
             {{- if ne $k "CATALINA_OPTS" }}
             - name: {{ $k }}
@@ -87,7 +88,7 @@ spec:
               value: {{ include "kramerius.processManagerUrl" . | quote }}
             {{- end }}
             - name: CATALINA_OPTS
-              value: {{ if (.Values.krameriusCurator.catalinaOptsOverride | default "") | trim }}{{ .Values.krameriusCurator.catalinaOptsOverride | trim | quote }}{{ else }}{{ include "kramerius.mergeCatalinaOpts" (dict "root" . "memory" .Values.krameriusCurator.catalinaOptsMemory "javaagents" (.Values.krameriusCurator.javaagents | default list) "extra" .Values.krameriusCurator.catalinaOptsExtra "otelComp" ((.Values.observability | default dict).otel | default dict).krameriusCurator "otelServiceName" "kramerius-curator" "globalShadow" ((.Values.shadow | default dict).catalinaOpts | default "")) | quote }}{{ end }}
+              value: {{ if (.Values.krameriusCurator.catalinaOptsOverride | default "") | trim }}{{ .Values.krameriusCurator.catalinaOptsOverride | trim | quote }}{{ else }}{{ include "kramerius.mergeCatalinaOpts" (dict "root" . "memory" .Values.krameriusCurator.catalinaOptsMemory "javaagents" (.Values.krameriusCurator.javaagents | default list) "extra" .Values.krameriusCurator.catalinaOptsExtra "otelComp" ((.Values.observability | default dict).otel | default dict).krameriusCurator "otelServiceName" "kramerius-curator" "otelServiceVersion" (.Values.krameriusCurator.image.tag | default "") "globalShadow" ((.Values.shadow | default dict).catalinaOpts | default "")) | quote }}{{ end }}
           volumeMounts:
 {{- include "kramerius.perAppJavaagentVolumeMounts" (dict "root" . "javaagents" (.Values.krameriusCurator.javaagents | default list) "otelComp" ((.Values.observability | default dict).otel | default dict).krameriusCurator) | nindent 12 }}
             - mountPath: /root/.kramerius4

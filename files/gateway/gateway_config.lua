@@ -47,15 +47,14 @@ end
 local function preprocess(raw)
   local cfg = {
     peak          = raw.peak,
-    bans          = {},
+    -- Expiry is applied here, on every poll, so it does not depend on the
+    -- management client being up: a ban stops at most one poll after it expires.
+    bans          = common.active_ban_targets(raw.bans, ngx.time()),
     profiles      = raw.users or {},
     global_rules  = {},
     profile_rules = {},
   }
-  -- raw.bans is a list of {target, reason, banned_at} objects from State.to_dict()
-  for _, b in ipairs(raw.bans or {}) do
-    table.insert(cfg.bans, b.target)
-  end
+  cfg.needs_username = common.profiles_use_username(cfg.profiles)
   for _, r in ipairs(raw.rules or {}) do
     local lua_rule = {
       pathTemplates      = r.endpoints or {},

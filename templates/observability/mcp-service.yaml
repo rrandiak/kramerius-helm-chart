@@ -1,0 +1,19 @@
+{{- if eq (include "kramerius.observability.mcpEnabled" .) "true" }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "kramerius.observability.mcpName" . }}
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "kramerius.labels" . | nindent 4 }}
+    app.kubernetes.io/name: {{ include "kramerius.observability.mcpName" . }}
+    app.kubernetes.io/component: observability
+spec:
+  selector:
+    app.kubernetes.io/name: {{ include "kramerius.observability.mcpName" . }}
+    app.kubernetes.io/component: observability
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000
+{{- end }}
