@@ -12,7 +12,7 @@
 #   CLICKHOUSE_USER, CLICKHOUSE_PASSWORD
 #                                 admin credentials; read by `clickhouse client`
 #                                 itself, so they never appear in argv
-#   RETENTION_ACCESS_LOGS, RETENTION_TRACES, RETENTION_LOGS, RETENTION_METRICS
+#   RETENTION_ACCESS_LOGS, RETENTION_TRACES, RETENTION_LOGS, RETENTION_METRICS, RETENTION_BLACKBOX
 #                                 days; 0 removes the TTL
 #   WAIT_FOR_TABLES               tables the OTEL collector is configured to
 #                                 create (space-separated); views over them wait
@@ -138,6 +138,7 @@ wait_for_tables
 step apply_sql views-otel        "$SQL_DIR/views-otel.sql"        default.otel_traces
 step apply_sql views-otel-logs   "$SQL_DIR/views-otel-logs.sql"   default.otel_logs
 step apply_sql views-spanmetrics "$SQL_DIR/views-spanmetrics.sql" default.otel_metrics_histogram
+step apply_sql views-blackbox "$SQL_DIR/views-blackbox.sql" default.blackbox_measurements
 
 step apply_ttl nginx_access_logs                  timestamp "$RETENTION_ACCESS_LOGS"
 step apply_ttl otel_traces                        Timestamp "$RETENTION_TRACES"
@@ -148,5 +149,6 @@ step apply_ttl otel_metrics_sum                   TimeUnix  "$RETENTION_METRICS"
 step apply_ttl otel_metrics_histogram             TimeUnix  "$RETENTION_METRICS"
 step apply_ttl otel_metrics_exponential_histogram TimeUnix  "$RETENTION_METRICS"
 step apply_ttl otel_metrics_summary               TimeUnix  "$RETENTION_METRICS"
+step apply_ttl blackbox_measurements               timestamp "$RETENTION_BLACKBOX"
 
 exit $failed

@@ -61,6 +61,12 @@ else
   failed=1
 fi
 
+# The optional blackbox poller is off in the maximal values profile; render it
+# explicitly so its independent Vector config is validated as well.
+helm template kramerius "$CHART_ROOT" \
+  -f "$CHART_ROOT/values.maximal.yaml" -f "$CHART_ROOT/ci/values.ci.yaml" \
+  --set observability.blackbox.enabled=true >"$RENDER_DIR/blackbox.yaml"
+python3 "$CHART_ROOT/ci/manifests.py" extract "$RENDER_DIR/blackbox.yaml" "$CONFIG_DIR" 'vector.yaml'
 vector_image="$(image_of observability.vector.image)"
 for vector_config in "$CONFIG_DIR/vector-config"/vector*.yaml; do
   config_name="${vector_config##*/}"
@@ -120,6 +126,16 @@ else
 fi
 cleanup_vector
 trap - EXIT
+
+if "$DOCKER" run --rm -v "$CONFIG_DIR/blackbox-vector-config:/cfg:ro" \
+    -e CLICKHOUSE_USER=ci -e CLICKHOUSE_PASSWORD=ci "$vector_image" \
+    validate --no-environment /cfg/vector.yaml >"$CONFIG_DIR/blackbox-vector.log" 2>&1; then
+  echo "ok   blackbox vector validate ($vector_image)"
+else
+  echo "FAIL blackbox vector validate ($vector_image):"
+  tail -20 "$CONFIG_DIR/blackbox-vector.log"
+  failed=1
+fi
 
 collector_image="$(image_of observability.otel.collector.image)"
 if "$DOCKER" run --rm -v "$CONFIG_DIR/otel-collector-config:/cfg:ro" \

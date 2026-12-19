@@ -223,6 +223,46 @@ part of the table.
 
 Lowering a retention deletes the data now outside it on the next deploy.
 
+### Outside-in blackbox probes
+
+The optional `blackbox-vector` Deployment polls the configured external probe API and
+stores one row per source and probe in `default.blackbox_measurements`. The shipped
+`dk` source is botthecurator's `/api/client/dk/measurements` endpoint. Its `status`
+value is preserved verbatim: `MOŽNÝ PROBLÉM` is the upstream probe's own judgment,
+not a status derived by this chart. The rolling API window means polls overlap;
+`ReplacingMergeTree` deduplicates identical `(source, probe, timestamp)` keys when
+queried with `FINAL` (or through `v_blackbox`).
+
+```yaml
+observability:
+  blackbox:
+    enabled: true
+    sources:
+      - name: dk
+        url: https://botthecurator.osdd.mzk.cz/api/client/dk/measurements
+        intervalSecs: 60
+        existingSecret: "" # optional Secret with key `token`
+```
+
+This feature is off by default because it depends on an external service and creates
+outbound traffic. A source may use its own existing Secret for a bearer token. The
+`blackbox` detector is separately disabled by default; enable it only after ingestion
+is configured. It fires after `MOŽNÝ PROBLÉM` persists for `sustainedMinutes`, or when
+T2 stays above `latencyFactor` times its 24-hour median for that interval. External
+probe outages can make this detector noisy, so tune it against collected data first.
+
+| Value | Default | Purpose |
+|---|---:|---|
+| `observability.blackbox.enabled` | `false` | Runs the one-replica Vector poller. |
+| `observability.blackbox.sources[].name` | `dk` | Stable source label. |
+| `observability.blackbox.sources[].url` | botthecurator API | JSON array endpoint. |
+| `observability.blackbox.sources[].intervalSecs` | `60` | Poll cadence in seconds. |
+| `observability.blackbox.sources[].existingSecret` | `""` | Optional Secret containing `token`. |
+| `observability.clickhouse.retention.blackbox` | `90` | Measurement retention in days; `0` disables TTL. |
+| `observability.detection.detectors.blackbox.enabled` | `false` | Enables the outside-in detector. |
+| `observability.detection.detectors.blackbox.sustainedMinutes` | `10` | Required sustained status/latency duration. |
+| `observability.detection.detectors.blackbox.latencyFactor` | `2` | T2 multiplier over its rolling 24-hour median. |
+
 ### GeoIP Enrichment
 
 GeoIP enrichment is always active when `observability.enabled=true`. Two

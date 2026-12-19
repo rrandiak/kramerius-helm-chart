@@ -10,7 +10,7 @@ RUN_DIR     := $(CHART_ROOT).run
 MAKEFLAGS += --no-print-directory
 
 .PHONY: help run stop logs \
-	check lint render-check negative-check rollout-check values-check netpol-check config-check clickhouse-check detection-check gateway-check redis-check lua-check python-check clickhouse-backup-check
+	check lint render-check negative-check rollout-check values-check netpol-check config-check clickhouse-check detection-check gateway-check redis-check lua-check python-check clickhouse-backup-check blackbox-check
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -66,6 +66,9 @@ detection-check: render-check ## Run detector transitions against a real ClickHo
 
 clickhouse-backup-check: render-check ## Exercise full and incremental S3 backups against an S3 server (rclone) (needs docker/podman)
 	$(CHART_ROOT)ci/clickhouse-backup-cases.sh
+
+blackbox-check: ## Poll an overlapping blackbox fixture through Vector into ClickHouse (needs docker/podman)
+	$(CHART_ROOT)ci/blackbox-cases.sh
 
 gateway-check: ## Run the gateway response cache in OpenResty; per-user responses stay per-user (needs docker/podman)
 	$(CHART_ROOT)ci/gateway-cache-cases.sh

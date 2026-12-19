@@ -1057,6 +1057,16 @@ observability:
         cpu: "500m"
         memory: "512Mi"
 
+  # Poll external probe endpoints into ClickHouse. Disabled by default.
+  blackbox:
+    enabled: false
+    sources:
+      - name: dk
+        url: https://botthecurator.osdd.mzk.cz/api/client/dk/measurements
+        intervalSecs: 60
+        # Optional existing Secret; its `token` key contains a bearer token.
+        existingSecret: ""
+
   clickhouse:
     # Admin credentials used by ClickHouse and every client in the stack
     # (HyperDX, Vector, the OTEL collector, the maintenance Job), all through
@@ -1090,6 +1100,7 @@ observability:
       traces: 14
       logs: 30
       metrics: 400
+      blackbox: 90
 
     # ClickHouse's own system.* log tables. The server image enables them and
     # creates them WITHOUT a TTL, so they grow without bound, and the merges
@@ -1234,6 +1245,11 @@ observability:
         enabled: true
         minFreePct: 15
         maxTableGiB: 50
+      # Depends on an external service; opt in after configuring blackbox.sources.
+      blackbox:
+        enabled: false
+        sustainedMinutes: 10
+        latencyFactor: 2
     resources:
       requests:
         cpu: "50m"

@@ -88,9 +88,22 @@ runner. Adding a detector means adding its values block and SQL file, then one
 entry here; templates do not need a second list to drift out of sync.
 */}}
 {{- define "kramerius.observability.detectionFiles" -}}
+{{- $o := (.Values.observability | default dict) -}}
+{{- $bb := ($o.blackbox | default dict) -}}
+{{- $det := (((($o.detection | default dict).detectors | default dict).blackbox) | default dict) -}}
+{{- if and ($det.enabled | default false) (not ($bb.enabled | default false)) -}}
+{{- fail "observability.detection.detectors.blackbox.enabled requires observability.blackbox.enabled" -}}
+{{- end -}}
+{{- if and ($det.enabled | default false) (le (float64 ($det.sustainedMinutes | default 10)) 0.0) -}}
+{{- fail "observability.detection.detectors.blackbox.sustainedMinutes must be greater than zero" -}}
+{{- end -}}
+{{- if and ($det.enabled | default false) (le (float64 ($det.latencyFactor | default 2)) 0.0) -}}
+{{- fail "observability.detection.detectors.blackbox.latencyFactor must be greater than zero" -}}
+{{- end -}}
 {{- dict
   "errorBudgetBurn" (dict "file" "error-budget-burn" "params" (dict "slo_target" "sloTarget" "burn_rate_1h" "burnRate1h" "burn_rate_6h" "burnRate6h" "min_requests" "minRequests"))
   "clickhouseGrowth" (dict "file" "clickhouse-growth" "params" (dict "min_free_pct" "minFreePct" "max_table_gib" "maxTableGiB"))
+  "blackbox" (dict "file" "blackbox" "params" (dict "sustained_minutes" "sustainedMinutes" "latency_factor" "latencyFactor"))
   | toJson -}}
 {{- end }}
 
@@ -378,6 +391,21 @@ ALTER TABLE default.nginx_access_logs
     COMMENT COLUMN hdr_fp                    'Header fingerprint: MD5 of header_names plus the exact Accept, Accept-Language and Accept-Encoding. Stays the same when a botnet rotates IPs and User-Agents; GROUP BY it, then count uniq(remote_addr). Empty before chart 1.4.0 and for requests that never reached the access phase.',
     COMMENT COLUMN extra_headers             'Request headers listed in gateway.accessLog.extraHeaders, by lower-case name: extra_headers[''dnt'']. Headers the request did not send are absent, not empty.';
 
+CREATE TABLE IF NOT EXISTS default.blackbox_measurements
+(
+    timestamp DateTime64(3) COMMENT 'Timestamp supplied by the outside-in probe, in milliseconds.',
+    source LowCardinality(String) COMMENT 'Configured blackbox source name.',
+    probe LowCardinality(String) COMMENT 'Probe identifier, such as T1 or T2.',
+    value_s Float32 COMMENT 'Probe latency in seconds.',
+    status LowCardinality(String) COMMENT 'Upstream status verbatim: OK or MOŽNÝ PROBLÉM.'
+)
+ENGINE = ReplacingMergeTree()
+ORDER BY (source, probe, timestamp)
+{{- $blackboxTtl := include "kramerius.observability.retentionDays" (dict "root" $root "signal" "blackbox") }}
+{{- if gt (int $blackboxTtl) 0 }}
+TTL toDateTime(timestamp) + INTERVAL {{ $blackboxTtl }} DAY
+{{- end }};
+
 {{- if eq (include "kramerius.observability.detectionEnabled" $root) "true" }}
 -- Latest state of every (detector, entity) the detection CronJob has seen; the
 -- runner reads it to announce only transitions. Small and kept forever: its
@@ -574,6 +602,12 @@ SELECT
     quantileTDigest(0.95)(Duration) / 1000000         AS p95_ms
 FROM default.otel_traces
 GROUP BY hour, service, version, span;
+{{- end }}
+
+{{- define "kramerius.observability.clickhouseBlackboxViewsSql" -}}
+CREATE OR REPLACE VIEW default.v_blackbox AS
+SELECT timestamp, source, probe, value_s, status
+FROM default.blackbox_measurements FINAL;
 {{- end }}
 
 {{/*
@@ -806,6 +840,80 @@ sinks:
       max_events: 10000
       when_full: block
 {{- end -}}
+{{- end }}
+
+{{- define "kramerius.observability.blackboxVectorConfig" -}}
+{{- $sources := (((.Values.observability | default dict).blackbox | default dict).sources | default list) -}}
+{{- if eq (len $sources) 0 -}}{{- fail "observability.blackbox.sources must contain at least one source when enabled" -}}{{- end -}}
+{{- range $s := $sources -}}
+{{- if not ($s.name | default "") -}}{{- fail "observability.blackbox.sources[].name is required" -}}{{- end -}}
+{{- if not ($s.url | default "") -}}{{- fail "observability.blackbox.sources[].url is required" -}}{{- end -}}
+{{- if not (regexMatch "^https?://[^/]+/.+" $s.url) -}}{{- fail "observability.blackbox.sources[].url must be an http(s) URL with a path" -}}{{- end -}}
+{{- if le (int ($s.intervalSecs | default 60)) 0 -}}{{- fail "observability.blackbox.sources[].intervalSecs must be greater than zero" -}}{{- end -}}
+{{- if not (regexMatch "^[A-Za-z0-9_-]+$" $s.name) -}}{{- fail "observability.blackbox.sources[].name may contain only letters, numbers, underscores, and hyphens" -}}{{- end -}}
+{{- end -}}
+sources:
+{{- range $s := $sources }}
+  poll_{{ $s.name }}:
+    type: http_client
+    endpoint: {{ $s.url | quote }}
+    scrape_interval_secs: {{ $s.intervalSecs | default 60 }}
+    method: GET
+    decoding:
+      codec: bytes
+    {{- if $s.existingSecret }}
+    headers:
+      Authorization: {{ printf "Bearer ${BLACKBOX_TOKEN_%s}" ($s.name | upper | replace "-" "_") | quote }}
+    {{- end }}
+{{- end }}
+transforms:
+{{- range $s := $sources }}
+  parse_{{ $s.name }}:
+    type: remap
+    inputs: [poll_{{ $s.name }}]
+    source: |-
+      .items = parse_json!(.message)
+      .source = {{ $s.name | quote }}
+  rows_{{ $s.name }}:
+    type: lua
+    inputs: [parse_{{ $s.name }}]
+    version: "2"
+    hooks:
+      process: process
+    source: |
+      function process(event, emit)
+        for _, item in ipairs(event.log.items) do
+          local timestamp = string.gsub(string.sub(item.timestamp, 1, 23), "T", " ")
+          for _, probe in ipairs({"T1", "T2"}) do
+            local value = tonumber(item[probe])
+            if value ~= nil then
+              emit({log = {
+                timestamp = timestamp,
+                source = {{ $s.name | quote }},
+                probe = probe,
+                value_s = value,
+                status = tostring(item.status or "")
+              }})
+            end
+          end
+        end
+      end
+{{- end }}
+sinks:
+  clickhouse_blackbox:
+    type: clickhouse
+    inputs:
+{{- range $s := $sources }}
+      - rows_{{ $s.name }}
+{{- end }}
+    endpoint: "http://{{ include "kramerius.observability.clickhouseName" . }}.{{ .Values.namespace }}.svc.cluster.local:8123"
+    database: default
+    table: blackbox_measurements
+    compression: gzip
+    auth:
+      strategy: basic
+      user: "${CLICKHOUSE_USER}"
+      password: "${CLICKHOUSE_PASSWORD}"
 {{- end }}
 
 {{/*

@@ -1,0 +1,15 @@
+{{- $b := ((.Values.observability | default dict).blackbox | default dict) }}
+{{- if and (eq (include "kramerius.observability.enabled" .) "true") ($b.enabled | default false) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: blackbox-vector-config
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "kramerius.labels" . | nindent 4 }}
+    app.kubernetes.io/name: blackbox-vector
+    app.kubernetes.io/component: observability
+data:
+  vector.yaml: |
+    {{- include "kramerius.observability.blackboxVectorConfig" . | nindent 4 }}
+{{- end }}

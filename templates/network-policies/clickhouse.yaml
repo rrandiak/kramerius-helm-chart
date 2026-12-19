@@ -16,6 +16,12 @@ spec:
             matchLabels:
               app.kubernetes.io/name: gateway
               app.kubernetes.io/component: gateway
+        {{- if ((.Values.observability.blackbox | default dict).enabled | default false) }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: blackbox-vector
+              app.kubernetes.io/component: observability
+        {{- end }}
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: otel-collector

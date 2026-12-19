@@ -1,0 +1,63 @@
+{{- $o := (.Values.observability | default dict) }}
+{{- $b := ($o.blackbox | default dict) }}
+{{- $v := ($o.vector | default dict) }}
+{{- $image := ($v.image | default dict) }}
+{{- if and (eq (include "kramerius.observability.enabled" .) "true") ($b.enabled | default false) }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: blackbox-vector
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "kramerius.labels" . | nindent 4 }}
+    app.kubernetes.io/name: blackbox-vector
+    app.kubernetes.io/component: observability
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: blackbox-vector
+      app.kubernetes.io/component: observability
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: blackbox-vector
+        app.kubernetes.io/component: observability
+      annotations:
+        checksum/blackbox-vector-config: {{ mustToJson (dict "config" (include "kramerius.observability.blackboxVectorConfig" .) "sources" ($b.sources | default list)) | sha256sum | quote }}
+    spec:
+      {{- if $image.pullSecret }}
+      imagePullSecrets:
+        - name: {{ $image.pullSecret | quote }}
+      {{- end }}
+      containers:
+        - name: vector
+          image: {{ default "timberio/vector" $image.repository }}:{{ default "0.43.0-alpine" $image.tag }}
+          imagePullPolicy: {{ default "IfNotPresent" $image.pullPolicy }}
+          args: ["--config", "/etc/vector/vector.yaml"]
+          envFrom:
+            - secretRef:
+                name: {{ include "kramerius.observability.clickhouseSecretName" . }}
+          {{- $hasTokens := false }}
+          {{- range $s := ($b.sources | default list) }}{{- if $s.existingSecret }}{{- $hasTokens = true }}{{- end }}{{- end }}
+          {{- if $hasTokens }}
+          env:
+            {{- range $s := ($b.sources | default list) }}
+            {{- if $s.existingSecret }}
+            - name: BLACKBOX_TOKEN_{{ $s.name | upper | replace "-" "_" }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $s.existingSecret | quote }}
+                  key: token
+            {{- end }}
+            {{- end }}
+          {{- end }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/vector
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: blackbox-vector-config
+{{- end }}

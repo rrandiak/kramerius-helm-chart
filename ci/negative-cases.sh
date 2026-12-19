@@ -36,6 +36,15 @@ expect_failure "mcp without authToken" "observability.mcp.authToken is required"
 expect_failure "detection without a ClickHouse password" \
   "observability.detection.clickhousePassword is required" \
   "${MAXIMAL[@]}" --set observability.detection.enabled=true --set observability.detection.clickhousePassword=
+expect_failure "blackbox detector requires ingestion" \
+  "observability.detection.detectors.blackbox.enabled requires observability.blackbox.enabled" \
+  "${MAXIMAL[@]}" --set observability.detection.enabled=true --set observability.detection.clickhousePassword=ci --set observability.detection.detectors.blackbox.enabled=true
+expect_failure "blackbox ingestion requires a source" \
+  "observability.blackbox.sources must contain at least one source" \
+  "${MAXIMAL[@]}" --set observability.blackbox.enabled=true --set-json 'observability.blackbox.sources=[]'
+expect_failure "blackbox source URL must be HTTP(S)" \
+  "observability.blackbox.sources[].url must be an http(s) URL with a path" \
+  "${MAXIMAL[@]}" --set observability.blackbox.enabled=true --set observability.blackbox.sources[0].name=dk --set observability.blackbox.sources[0].url=ftp://example.org/measurements
 expect_failure "observability without a ClickHouse password" \
   "observability.clickhouse.password is required" \
   "${MAXIMAL[@]}" --set observability.clickhouse.password=

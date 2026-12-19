@@ -12,6 +12,7 @@ helm template kramerius "$CHART_ROOT" -f "$CHART_ROOT/values.maximal.yaml" \
   --set networkPolicies.enabled=true \
   --set observability.detection.enabled=true --set observability.detection.clickhousePassword=ci \
   --set observability.clickhouse.backup.enabled=true --set observability.clickhouse.backup.url=https://s3.example.org/b --set observability.clickhouse.backup.accessKeyId=ci --set observability.clickhouse.backup.secretAccessKey=ci \
+  --set observability.blackbox.enabled=true \
   --set 'networkPolicies.ingressController.namespaceSelector.matchLabels.kubernetes\.io/metadata\.name=ingress-nginx' \
   >"$MANIFEST"
 
@@ -46,7 +47,7 @@ def matches(selector, labels):
     return True
 
 rules = {
-    "clickhouse-ingress": ("clickhouse", ["gateway-openresty", "otel-collector", "hyperdx", "mcp-clickhouse", "clickhouse-maintenance", "detection", "clickhouse-backup"]),
+    "clickhouse-ingress": ("clickhouse", ["gateway-openresty", "blackbox-vector", "otel-collector", "hyperdx", "mcp-clickhouse", "clickhouse-maintenance", "detection", "clickhouse-backup"]),
     "gateway-redis-ingress": ("gateway-redis", ["gateway-openresty", "gateway-management-client"]),
     "mongodb-ingress": ("mongodb", ["hyperdx"]),
     "hyperdx-ingress": ("hyperdx", []),

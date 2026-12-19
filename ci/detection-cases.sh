@@ -40,9 +40,13 @@ helm template kramerius "$CHART_ROOT" \
   --set observability.detection.detectors.clickhouseGrowth.enabled=false \
   --set observability.detection.detectors.clickhouseGrowth.minFreePct=0 \
   --set observability.detection.detectors.clickhouseGrowth.maxTableGiB=100000 \
+  --set observability.blackbox.enabled=true \
+  --set observability.detection.detectors.blackbox.enabled=true \
+  --set observability.detection.detectors.blackbox.sustainedMinutes=1 \
+  --set observability.detection.detectors.blackbox.latencyFactor=2 \
   >"$RUN_DIR/rendered.yaml"
 python3 "$CHART_ROOT/ci/manifests.py" extract "$RUN_DIR/rendered.yaml" "$RUN_DIR/config" \
-  'clickhouse-maintenance.sh' '*.sql' 'detection-run.sh' 'error-budget-burn.sql' 'clickhouse-growth.sql'
+  'clickhouse-maintenance.sh' '*.sql' 'detection-run.sh' 'error-budget-burn.sql' 'clickhouse-growth.sql' 'blackbox.sql'
 readonly SQL_DIR="$RUN_DIR/config/clickhouse-maintenance"
 readonly DETECTORS_DIR="$RUN_DIR/config/detection"
 test -s "$SQL_DIR/clickhouse-maintenance.sh"
@@ -69,7 +73,7 @@ run_maintenance() {
   "$DOCKER" exec -e CH_HOST=localhost -e CLICKHOUSE_USER=admin \
     -e CLICKHOUSE_PASSWORD="$ADMIN_PASSWORD" -e TABLE_WAIT_SECONDS=1 \
     -e WAIT_FOR_TABLES= -e RETENTION_ACCESS_LOGS=90 -e RETENTION_TRACES=14 \
-    -e RETENTION_LOGS=30 -e RETENTION_METRICS=400 \
+    -e RETENTION_LOGS=30 -e RETENTION_METRICS=400 -e RETENTION_BLACKBOX=90 \
     -e DETECTOR_PASSWORD="$DETECTOR_PASSWORD" \
     "$CONTAINER" sh /sql/clickhouse-maintenance.sh
 }
@@ -78,7 +82,7 @@ run_runner() {
   "$DOCKER" exec -u 101:101 \
     -e CH_HOST=localhost -e CLICKHOUSE_USER=detector \
     -e CLICKHOUSE_PASSWORD="$DETECTOR_PASSWORD" -e WEBHOOK_URL="$webhook" \
-    -e DETECTOR_PARAMS="--param_slo_target=$SLO_TARGET --param_burn_rate_1h=$BURN_RATE --param_burn_rate_6h=$BURN_RATE --param_min_requests=1" \
+    -e DETECTOR_PARAMS="--param_slo_target=$SLO_TARGET --param_burn_rate_1h=$BURN_RATE --param_burn_rate_6h=$BURN_RATE --param_min_requests=1 --param_sustained_minutes=1 --param_latency_factor=2" \
     "$CONTAINER" sh /detectors/detection-run.sh
 }
 call_count() {
@@ -149,6 +153,19 @@ else
   failed=1
 fi
 expect "dry run makes no webhook call" 2 "$(call_count)"
+
+# A single bad status sample must not trip the persistence detector.
+as_admin --query "INSERT INTO default.blackbox_measurements VALUES (now64(3), 'dk', 'T1', 1, 'MOŽNÝ PROBLÉM')"
+run_runner "" >"$RUN_DIR/blackbox-single.log"
+expect "single blackbox problem sample does not fire" 0 "$(as_admin --query "SELECT count() FROM default.detections FINAL WHERE detector='blackbox' AND state='firing'")"
+as_admin --query "ALTER TABLE default.blackbox_measurements DELETE WHERE source='dk'" >/dev/null
+for _ in $(seq 30); do
+  [[ "$(as_admin --query "SELECT count() FROM default.blackbox_measurements WHERE source='dk'")" == 0 ]] && break
+  sleep 1
+done
+as_admin --query "INSERT INTO default.blackbox_measurements VALUES (now64(3) - INTERVAL 120 SECOND, 'dk', 'T1', 1, 'MOŽNÝ PROBLÉM'), (now64(3) - INTERVAL 30 SECOND, 'dk', 'T1', 1, 'MOŽNÝ PROBLÉM')"
+run_runner "" >"$RUN_DIR/blackbox-sustained.log"
+expect "sustained blackbox problem fires" 1 "$(as_admin --query "SELECT count() FROM default.detections FINAL WHERE detector='blackbox' AND entity='status:dk' AND state='firing'")"
 
 expect "detector cannot insert into nginx_access_logs" denied \
   "$(as_detector --query "INSERT INTO default.nginx_access_logs (timestamp, remote_addr, request_method, request_uri, path, status, body_bytes_sent, response_time_ms, http_referer, http_user_agent) VALUES (now(), '', '', '', '', 200, 0, 0, '', '')" >/dev/null 2>&1 && echo allowed || echo denied)"

@@ -27,4 +27,6 @@ data:
     {{- include "kramerius.observability.clickhouseOtelLogViewsSql" . | nindent 4 }}
   views-spanmetrics.sql: |
     {{- include "kramerius.observability.clickhouseSpanMetricViewsSql" . | nindent 4 }}
+  views-blackbox.sql: |
+    {{- include "kramerius.observability.clickhouseBlackboxViewsSql" . | nindent 4 }}
 {{- end }}

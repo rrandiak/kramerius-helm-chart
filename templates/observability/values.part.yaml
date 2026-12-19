@@ -43,6 +43,16 @@ observability:
         cpu: "500m"
         memory: "512Mi"
 
+  # Poll external probe endpoints into ClickHouse. Disabled by default.
+  blackbox:
+    enabled: false
+    sources:
+      - name: dk
+        url: https://botthecurator.osdd.mzk.cz/api/client/dk/measurements
+        intervalSecs: 60
+        # Optional existing Secret; its `token` key contains a bearer token.
+        existingSecret: ""
+
   clickhouse:
     # Admin credentials, delivered to every consumer through one Secret.
     # Required unless existingSecret is set. Generate: openssl rand -hex 32
@@ -74,6 +84,7 @@ observability:
       traces: 14
       logs: 30
       metrics: 400
+      blackbox: 90
 
     # ClickHouse's own system.* log tables, rendered into config.d/system-logs.xml.
     #
@@ -229,6 +240,11 @@ observability:
         enabled: true
         minFreePct: 15
         maxTableGiB: 50
+      # Depends on an external service; opt in after configuring blackbox.sources.
+      blackbox:
+        enabled: false
+        sustainedMinutes: 10
+        latencyFactor: 2
     # Small client-only CronJob; it runs the ClickHouse CLI and wget.
     resources:
       requests:

@@ -67,6 +67,8 @@ spec:
               value: {{ include "kramerius.observability.retentionDays" (dict "root" . "signal" "logs") | quote }}
             - name: RETENTION_METRICS
               value: {{ include "kramerius.observability.retentionDays" (dict "root" . "signal" "metrics") | quote }}
+            - name: RETENTION_BLACKBOX
+              value: {{ include "kramerius.observability.retentionDays" (dict "root" . "signal" "blackbox") | quote }}
             - name: WAIT_FOR_TABLES
               value: {{ include "kramerius.observability.collectorTables" . | quote }}
             - name: TABLE_WAIT_SECONDS
