@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
+from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from .store import audit
@@ -17,7 +18,9 @@ def import_state(
     force: bool = False,
     removed: list[dict[str, Any]] | None = None,
 ) -> None:
-    cur = conn.cursor()
+    # The cursor fixes its own row shape, whatever the caller's connection uses (see
+    # compile_snapshot): the reads below look columns up by name.
+    cur = conn.cursor(row_factory=dict_row)
     cur.execute(
         "SELECT (SELECT count(*) FROM profiles) AS profiles,(SELECT count(*) FROM rules) AS rules"
     )

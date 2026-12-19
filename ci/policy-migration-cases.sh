@@ -17,7 +17,7 @@ trap 'exit 143' TERM
 trap 'exit 130' INT
 
   "$DOCKER" run --rm -d --name "$PG" -e POSTGRES_PASSWORD=test -e POSTGRES_DB=policy \
-  -p "127.0.0.1:$PGPORT:5432" "$IMAGE" >/dev/null
+  -p "127.0.0.1:$PGPORT:5432" "$POSTGRES_IMAGE" >/dev/null
 "$DOCKER" run --rm -d --name "$REDIS" -p "127.0.0.1:$REDISPORT:6379" "$REDIS_IMAGE" >/dev/null
 mkdir -p "$WORK/bin"
 cat >"$WORK/bin/redis-cli" <<'SH'
