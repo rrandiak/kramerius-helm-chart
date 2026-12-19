@@ -2,6 +2,13 @@
 {{- if lt (int .Values.krameriusPublic.replicas) 1 }}
   {{- fail "krameriusPublic.replicas must be >= 1" }}
 {{- end }}
+{{- $autoscaling := .Values.krameriusPublic.autoscaling | default dict }}
+{{- if and $autoscaling.enabled (empty .Values.krameriusPublic.readinessProbe) }}
+  {{- fail "krameriusPublic.readinessProbe is required when krameriusPublic.autoscaling.enabled is true" }}
+{{- end }}
+{{- if and $autoscaling.enabled (eq (.Values.krameriusPublic.affinity.type | default "hard") "hard") (not $autoscaling.allowHardAffinity) }}
+  {{- fail "krameriusPublic.autoscaling.allowHardAffinity must be true when autoscaling uses hard affinity; hard affinity caps replicas at the node count" }}
+{{- end }}
 {{- if and (.Values.krameriusPublic.catalinaOptsOverride | default "" | trim) (.Values.krameriusPublic.catalinaOptsExtra | default "" | trim) }}
   {{- fail "krameriusPublic: catalinaOptsOverride and catalinaOptsExtra are mutually exclusive" }}
 {{- end }}
@@ -30,7 +37,9 @@ metadata:
     app.kubernetes.io/name: kramerius-public
     app.kubernetes.io/component: kramerius-public
 spec:
+  {{- if not $autoscaling.enabled }}
   replicas: {{ .Values.krameriusPublic.replicas }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "kramerius.public.matchLabels" . | nindent 6 }}

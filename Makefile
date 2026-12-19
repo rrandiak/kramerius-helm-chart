@@ -29,7 +29,7 @@ logs: ## Follow the local dev stack logs
 
 # ─── Quality gate (CI runs `make check`) ───
 
-check: lint render-check negative-check rollout-check values-check netpol-check config-check clickhouse-check detection-check gateway-check redis-check lua-check python-check clickhouse-backup-check ## Run every chart check
+check: lint render-check negative-check rollout-check values-check netpol-check config-check clickhouse-check detection-check gateway-check redis-check lua-check python-check clickhouse-backup-check hpa-check ## Run every chart check
 
 lint: ## helm lint against every values profile
 	@for profile in minimal standard cdk maximal; do \
@@ -48,6 +48,9 @@ rollout-check: ## A config change rolls exactly the pods that read it
 
 values-check: ## Every key in templates/*/values.part.yaml exists in values.yaml
 	python3 $(CHART_ROOT)ci/values-drift.py
+
+hpa-check: ## Render public autoscaling variants and check HPA/PDB structure
+	$(CHART_ROOT)ci/hpa-cases.sh
 
 netpol-check: ## NetworkPolicy selectors match rendered workloads
 	$(CHART_ROOT)ci/network-policy-cases.sh

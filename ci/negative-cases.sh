@@ -48,6 +48,13 @@ expect_failure "ClickHouse backup without S3 credentials" "observability.clickho
 expect_failure "kramerius-public with the old default Tomcat password" \
   "krameriusPublic.env.TOMCAT_PASSWORD is required" \
   "${MINIMAL[@]}" --set krameriusPublic.env.TOMCAT_PASSWORD=changeme
+expect_failure "kramerius-public autoscaling with hard affinity" \
+  "krameriusPublic.autoscaling.allowHardAffinity must be true" \
+  "${MINIMAL[@]}" --set krameriusPublic.autoscaling.enabled=true
+expect_failure "kramerius-public autoscaling without readiness" \
+  "krameriusPublic.readinessProbe is required" \
+  "${MINIMAL[@]}" --set krameriusPublic.autoscaling.enabled=true \
+  --set krameriusPublic.affinity.type=soft --set krameriusPublic.readinessProbe=null
 expect_failure "kramerius-curator without a Tomcat password" \
   "krameriusCurator.env.TOMCAT_PASSWORD is required" \
   "${MINIMAL[@]}" --set krameriusCurator.env.TOMCAT_PASSWORD=

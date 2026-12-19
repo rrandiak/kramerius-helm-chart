@@ -119,6 +119,51 @@ krameriusPublic:
   replicas: 2   # scale out for production
 ```
 
+### Horizontal autoscaling
+
+Autoscaling is optional and disabled by default. When enabled, an
+`autoscaling/v2` HPA scales the public StatefulSet using **CPU only**; JVM
+memory is committed at startup and does not provide a useful demand signal.
+The target is a percentage of `resources.requests.cpu`, not the CPU limit.
+Keep the current CPU request until you have measured a normal week of
+steady-state use. Compare `v_jvm_health` with per-container CPU usage, for
+example `rate(container_cpu_usage_seconds_total{container="kramerius-public"}[5m])`,
+over that period. Use the steady-state figure to tune `requests.cpu` and the
+target rather than guessing.
+
+New JVM replicas take minutes to JIT-compile and warm their caches. The default
+behavior adds at most one pod every 120 seconds and waits 15 minutes before
+scaling down, so HPA is a cushion for sustained load, not a spike absorber.
+The readiness probe is required while autoscaling is enabled: it keeps a cold
+replica out of the Service until the application is ready.
+
+The existing default `affinity.type: hard` spreads replicas across distinct
+nodes, which also caps the schedulable replica count at the node count. HPA
+cannot detect that cap; extra replicas remain Pending. Use `affinity.type:
+soft` for elastic scaling, or set `allowHardAffinity: true` only when
+`maxReplicas` is compatible with the available nodes. With autoscaling on,
+StatefulSet `replicas` is omitted so Helm does not reset the count on upgrade.
+The chart renders a PDB with `maxUnavailable: 1` while autoscaling is on or
+when fixed `replicas` is greater than one.
+
+| Value | Default | Purpose |
+|---|---:|---|
+| `autoscaling.enabled` | `false` | Render the HPA and delegate replica count to Kubernetes |
+| `autoscaling.minReplicas` / `maxReplicas` | `2` / `4` | HPA bounds; hard affinity requires the maximum to fit available nodes |
+| `autoscaling.targetCPUUtilizationPercentage` | `70` | Average CPU target as a percentage of `resources.requests.cpu` |
+| `autoscaling.allowHardAffinity` | `false` | Acknowledge the node-count cap when autoscaling with hard affinity |
+| `autoscaling.behavior` | see values | Scale-up and scale-down stabilization and rate limits |
+
+```yaml
+krameriusPublic:
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 4
+    targetCPUUtilizationPercentage: 70
+    allowHardAffinity: false
+```
+
 ### Image
 
 ```yaml
@@ -240,6 +285,10 @@ krameriusPublic:
       cpu: "2000m"
       memory: 11Gi
 ```
+
+`requests.cpu` is also the denominator for HPA utilization. Measure first as
+described in [Horizontal autoscaling](#horizontal-autoscaling); the chart does
+not raise the request automatically.
 
 ## Dependencies
 

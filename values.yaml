@@ -338,6 +338,28 @@ krameriusPublic:
   replicas: 1
   affinity:
     type: hard   # "hard" (required) or "soft" (preferred) pod anti-affinity
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 4
+    # CPU utilization is measured against requests.cpu. Measure steady state
+    # with v_jvm_health and container CPU before tuning this target; HPA is a
+    # sustained-load cushion, not a spike absorber.
+    targetCPUUtilizationPercentage: 70
+    allowHardAffinity: false
+    behavior:
+      scaleUp:
+        stabilizationWindowSeconds: 60
+        policies:
+          - type: Pods
+            value: 1
+            periodSeconds: 120
+      scaleDown:
+        stabilizationWindowSeconds: 900
+        policies:
+          - type: Pods
+            value: 1
+            periodSeconds: 300
   loggingProperties: ""  # Tomcat logging.properties content; empty = no config file written
   # Per-app javaagents: list of { jarFile, argumentSuffix } — JARs on storages.javaagents PVC (same as workers).
   javaagents: []

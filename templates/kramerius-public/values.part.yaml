@@ -12,6 +12,33 @@ krameriusPublic:
   # Multiple replicas share read-only Akubra mounts; pod anti-affinity
   # ensures replicas are spread across different Kubernetes nodes.
   replicas: 1
+  # CPU-only autoscaling. New JVM replicas take minutes to warm; this is a
+  # cushion for sustained load, not a response to short spikes.
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 4
+    # Utilization is a percentage of requests.cpu, not limits.cpu. Measure a
+    # normal week with v_jvm_health plus container CPU before changing this.
+    targetCPUUtilizationPercentage: 70
+    # Hard anti-affinity caps schedulable replicas at node count. Explicitly
+    # allow that coupling only when you have chosen an appropriate maxReplicas.
+    allowHardAffinity: false
+    # Scale one pod per two minutes; let caches cool for 15 minutes before
+    # removing a pod. Do not copy short-spike tuning into this behavior.
+    behavior:
+      scaleUp:
+        stabilizationWindowSeconds: 60
+        policies:
+          - type: Pods
+            value: 1
+            periodSeconds: 120
+      scaleDown:
+        stabilizationWindowSeconds: 900
+        policies:
+          - type: Pods
+            value: 1
+            periodSeconds: 300
 
   image:
     # Shared image for both public and curator instances.
@@ -93,7 +120,8 @@ krameriusPublic:
     requests:
       # Minimum CPU guaranteed. Kramerius search API can burst significantly;
       # set request low enough to allow scheduling but ensure the node has
-      # capacity for the limit.
+      # capacity for the limit. Before tuning HPA, measure steady-state usage
+      # with v_jvm_health plus container CPU over a normal week; do not guess.
       cpu: "500m"
       # Minimum memory. Should reflect expected steady-state heap usage.
       # Rule of thumb: requests.memory ≈ -Xms + 2Gi overhead.

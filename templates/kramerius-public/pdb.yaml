@@ -1,0 +1,17 @@
+{{- $autoscaling := .Values.krameriusPublic.autoscaling | default dict }}
+{{- if or $autoscaling.enabled (gt (int .Values.krameriusPublic.replicas) 1) }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: kramerius-public
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "kramerius.labels" . | nindent 4 }}
+    app.kubernetes.io/name: kramerius-public
+    app.kubernetes.io/component: kramerius-public
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "kramerius.public.matchLabels" . | nindent 6 }}
+{{- end }}
