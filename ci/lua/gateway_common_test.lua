@@ -79,6 +79,17 @@ rotated["accept-language"] = "en-US"
 check("fingerprint: another Accept-Language changes hdr_fp",
   select(2, common.header_fingerprint(rotated, ignore)) ~= fp)
 
+local saved_var = ngx.var
+ngx.var = { hdr_fp = fp }
+check("profile: exact hdr_fp match selects the ordered profile",
+  common.match_profile({
+    { name = "other", hdr_fp = string.rep("0", 32) },
+    { name = "bot", hdr_fp = fp },
+  }, "192.0.2.1", nil) == "bot")
+check("profile: hdr_fp mismatch does not match",
+  common.match_profile({ { name = "bot", hdr_fp = string.rep("0", 32) } }, "192.0.2.1", nil) == nil)
+ngx.var = saved_var
+
 local extra = {}
 for k, v in pairs(browser) do
   extra[k] = v

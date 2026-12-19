@@ -52,6 +52,13 @@ Call from ingress.yaml / gatewayapi.yaml after confirming that mode’s resource
 {{- if not (($gm.host | default "") | trim) -}}{{- fail "networking.gatewayManager.host is required when gateway.managementClient.enabled is true" -}}{{- end -}}
 {{- if not (($gm.tlsSecretName | default "") | trim) -}}{{- fail "networking.gatewayManager.tlsSecretName is required when gateway.managementClient.enabled is true" -}}{{- end -}}
 {{- end -}}
+{{- if (.Values.gateway.slack.enabled | default false) -}}
+{{- if not ((($net.slack | default dict).host | default "") | trim) -}}{{- fail "networking.slack.host is required when gateway.slack.enabled is true" -}}{{- end -}}
+{{- if not ((($net.slack | default dict).tlsSecretName | default "") | trim) -}}{{- fail "networking.slack.tlsSecretName is required when gateway.slack.enabled is true" -}}{{- end -}}
+{{- if not (($.Values.gateway.slack.signingSecret | default "") | trim) -}}
+{{- if not (($.Values.gateway.slack.existingSecret | default "") | trim) -}}{{- fail "gateway.slack.signingSecret or gateway.slack.existingSecret is required when gateway.slack.enabled is true" -}}{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- if (.Values.observability.enabled | default false) -}}
 {{- $hx := $net.hyperdx | default dict -}}
 {{- if not (($hx.host | default "") | trim) -}}{{- fail "networking.hyperdx.host is required when observability.enabled is true" -}}{{- end -}}

@@ -22,6 +22,12 @@ spec:
               app.kubernetes.io/name: gateway-management
               app.kubernetes.io/component: gateway-management
         {{- end }}
+        {{- if .Values.gateway.policyStore.enabled }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: gateway-policy
+              app.kubernetes.io/component: gateway-policy
+        {{- end }}
       ports:
         - protocol: TCP
           port: 6379

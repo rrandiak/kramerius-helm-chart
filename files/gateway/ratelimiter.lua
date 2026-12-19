@@ -194,8 +194,29 @@ function _M.on_access()
                  or ngx.ctx.sticky_client_ip
   ngx.var.rl_client = req_ip
 
+  -- The compiled allowlist is an explicit bypass, not a high-limit profile:
+  -- these clients avoid both bans and counters and are visible in access logs.
+  local fp = ngx.var.hdr_fp or ""
+  local allow = cfg.allowlist or {}
+  local allowlisted = common.ip_in_cidrs(req_ip, allow.cidrs or {})
+  for _, target in ipairs(allow.fingerprints or {}) do
+    if target == fp then allowlisted = true; break end
+  end
+  if allowlisted then
+    ngx.ctx.rl_identity = "allowlist"
+    ngx.ctx.rl_profile = nil
+    ngx.var.actor = "allowlist"
+    local rc_mod = require "response_cache"
+    rc_mod.on_access()
+    return
+  end
+
   -- 1. ban check
   if is_banned(req_ip, cfg.bans) then
+    ngx.exit(403)
+    return
+  end
+  if cfg.ban_fingerprints and cfg.ban_fingerprints[fp] then
     ngx.exit(403)
     return
   end

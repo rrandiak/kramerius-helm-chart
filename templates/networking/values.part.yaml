@@ -57,6 +57,12 @@ networking:
       cert-manager.io/cluster-issuer: letsencrypt
       nginx.ingress.kubernetes.io/real-ip-header: X-Forwarded-For
 
+  # Slack slash-command host; used only when gateway.slack.enabled.
+  slack:
+    host: ""
+    tlsSecretName: ""
+    annotations: {}
+
   # HyperDX observability. Only created when observability.enabled: true.
   hyperdx:
     host: "hyperdx.k7.example.com"

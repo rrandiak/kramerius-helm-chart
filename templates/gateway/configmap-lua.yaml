@@ -1,4 +1,12 @@
 {{- $gc := .Values.gateway.caching | default dict }}
+{{- if .Values.gateway.policyStore.enabled | default false }}
+{{- if .Values.gateway.managementClient.enabled | default false }}
+{{- fail "gateway.policyStore.enabled and gateway.managementClient.enabled cannot both be true" }}
+{{- end }}
+{{- end }}
+{{- if and (.Values.gateway.slack.enabled | default false) (not (.Values.gateway.policyStore.enabled | default false)) }}
+{{- fail "gateway.slack.enabled requires gateway.policyStore.enabled" }}
+{{- end }}
 {{- range $gc.rules | default list }}
 {{- if lt (.minHits | default 2 | int) 1 }}
 {{- fail "gateway.caching.rules: minHits must be >= 1" }}

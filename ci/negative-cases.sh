@@ -91,6 +91,19 @@ expect_failure "removed GeoIP updater schedule is rejected" "observability.vecto
 
 expect_failure "exposed mcp without a TLS secret" "networking.mcp.tlsSecretName is required" \
   "${MAXIMAL[@]}" --set networking.mcp.tlsSecretName=
+expect_failure "policy store conflicts with the rollback management client" \
+  "gateway.policyStore.enabled and gateway.managementClient.enabled cannot both be true" \
+  "${MINIMAL[@]}" --set gateway.policyStore.enabled=true --set gateway.managementClient.enabled=true
+expect_failure "policy publisher interval must be positive" \
+  "gateway.policyStore.publishIntervalSeconds must be at least 1" \
+  "${MINIMAL[@]}" --set gateway.policyStore.enabled=true --set gateway.policyStore.publishIntervalSeconds=0
+expect_failure "Slack route requires its host" "networking.slack.host is required" \
+  "${MINIMAL[@]}" --set gateway.policyStore.enabled=true --set gateway.slack.enabled=true \
+  --set gateway.slack.signingSecret=ci --set networking.slack.tlsSecretName=slack-tls
+expect_failure "Slack route requires a signing secret" \
+  "gateway.slack.signingSecret or gateway.slack.existingSecret is required" \
+  "${MINIMAL[@]}" --set gateway.policyStore.enabled=true --set gateway.slack.enabled=true \
+  --set networking.slack.host=slack.example.org --set networking.slack.tlsSecretName=slack-tls
 
 expect_failure "agents without a library name" "agents.libraryName is required" \
   "${MAXIMAL[@]}" --set agents.libraryName=

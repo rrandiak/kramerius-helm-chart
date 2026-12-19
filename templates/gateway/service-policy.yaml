@@ -1,0 +1,18 @@
+{{- if .Values.gateway.policyStore.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway-policy-service
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "kramerius.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: gateway-policy
+    app.kubernetes.io/component: gateway-policy
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+{{- end }}

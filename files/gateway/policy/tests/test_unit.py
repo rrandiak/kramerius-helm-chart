@@ -5,6 +5,7 @@ import pytest
 
 from gateway_policy.compile import compile_rows
 from gateway_policy.model import target, validate_policy
+from gateway_policy.serve import command_response, slack_verify
 
 pytestmark = pytest.mark.timeout(10)
 
@@ -116,3 +117,31 @@ def test_compiler_contract_filters_bans_and_splits_targets():
     assert json.dumps(result, sort_keys=True) == json.dumps(
         compile_rows(reordered, now), sort_keys=True
     )
+
+
+def test_slack_signature_uses_timestamped_raw_body():
+    import hashlib
+    import hmac
+    import time
+
+    timestamp = str(int(time.time()))
+    body = b"team_id=T1&user_id=U1&text=status"
+    signature = (
+        "v0="
+        + hmac.new(b"secret", b"v0:" + timestamp.encode() + b":" + body, hashlib.sha256).hexdigest()
+    )
+    assert slack_verify("secret", timestamp, body, signature)
+    assert not slack_verify("wrong", timestamp, body, signature)
+    assert not slack_verify("secret", "1", body, signature)
+
+
+def test_slack_team_and_user_allow_lists(monkeypatch):
+    monkeypatch.setenv("SLACK_ALLOWED_TEAMS", "T1")
+    monkeypatch.setenv("SLACK_ALLOWED_USERS", "U1")
+    status, body = command_response({"team_id": ["T2"], "user_id": ["U1"]}, 5)
+    assert status == 403
+    assert body == b"team not allowed"
+    status, body = command_response({"team_id": ["T1"], "user_id": ["U2"], "text": ["status"]}, 5)
+    assert status == 200
+    assert b'"response_type": "ephemeral"' in body
+    assert b"Unauthorized" in body

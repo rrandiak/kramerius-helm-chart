@@ -45,6 +45,24 @@ end
 -- ── preprocessing ─────────────────────────────────────────────────────────────
 
 function _M.preprocess(raw)
+  if RC.policy_store then
+    local bans = {}
+    for _, item in ipairs((raw.bans or {}).cidrs or {}) do table.insert(bans, item) end
+    local fingerprints = {}
+    for _, item in ipairs((raw.bans or {}).fingerprints or {}) do
+      local expires = item.expires_at
+      local epoch = expires and common.iso_to_epoch(expires)
+      if not epoch or epoch > ngx.time() then fingerprints[item.target] = true end
+    end
+    local allow = raw.allowlist or {}
+    return {
+      peak = raw.peak, bans = common.active_ban_targets(bans, ngx.time()),
+      ban_fingerprints = fingerprints, profiles = raw.profiles or {},
+      global_rules = raw.global_rules or {}, profile_rules = raw.profile_rules or {},
+      needs_username = raw.needs_username or false,
+      allowlist = { cidrs = allow.cidrs or {}, fingerprints = allow.fingerprints or {} },
+    }
+  end
   local cfg = {
     peak          = raw.peak,
     -- Expiry is applied here, on every poll, so it does not depend on the
@@ -85,10 +103,12 @@ function _M.poll(premature)
   local r = redis_connect()
   if not r then return end
 
-  local ver, ver_err = r:get("gw:version")
+  local version_key = RC.policy_store and "gw:snapshot:version" or "gw:version"
+  local state_key = RC.policy_store and "gw:snapshot" or "gw:state"
+  local ver, ver_err = r:get(version_key)
   if not ver or ver == ngx.null then
     if ver_err then
-      ngx.log(ngx.WARN, "gateway_config: GET gw:version: ", ver_err)
+      ngx.log(ngx.WARN, "gateway_config: GET ", version_key, ": ", ver_err)
     end
     r:close()
     return
@@ -99,12 +119,12 @@ function _M.poll(premature)
     return
   end
 
-  local raw_json, state_err = r:get("gw:state")
+  local raw_json, state_err = r:get(state_key)
   r:close()
 
   if not raw_json or raw_json == ngx.null then
     if state_err then
-      ngx.log(ngx.WARN, "gateway_config: GET gw:state: ", state_err)
+        ngx.log(ngx.WARN, "gateway_config: GET ", state_key, ": ", state_err)
     end
     return
   end

@@ -38,6 +38,59 @@ The gateway defaults to one replica. Rate and download counters live in per-proc
 
 The **management client** is a Bottle app (module `management.py`) deployed alongside the gateway. It provides a browser dashboard and an optional **Slack slash command** handler at `POST /slack/commands`. Dependencies are installed on container startup (`pip install redis`). Runtime configuration is persisted to Redis.
 
+## PostgreSQL policy store
+
+The optional policy store keeps editable policy and its audit history in the
+`gateway` PostgreSQL role. A small `gateway-policy-service` pod applies the
+schema migration, handles Slack commands, and publishes the compiled policy
+snapshot to Redis. OpenResty polls `gw:snapshot` and
+`gw:snapshot:version`; it never connects to PostgreSQL. If PostgreSQL becomes
+unavailable, the gateway continues enforcing the last snapshot while the
+policy service becomes unready.
+
+Enable it with `gateway.policyStore.enabled: true`. This setting creates the
+`gateway` database role and replaces the management client at runtime. The two
+flags cannot both be enabled. For an explicit rollback during this release,
+set `gateway.policyStore.enabled: false` and restore the old
+`gateway.managementClient.enabled` value. The old `gw:state` key remains
+untouched.
+
+| Value | Default | Purpose |
+|---|---:|---|
+| `gateway.policyStore.enabled` | `false` | Enable the database-backed publisher and `gw:snapshot` reader |
+| `gateway.policyStore.database.existingSecret` | `""` | Existing database Secret with `username` and `password` keys |
+| `gateway.policyStore.publishIntervalSeconds` | `5` | Snapshot compile and publish interval |
+| `gateway.image.policy.repository` | `kramerius-gateway-policy` | Policy CLI and service image repository |
+| `gateway.image.policy.tag` | `""` | Empty uses `.Chart.Version` |
+| `gateway.image.policy.pullPolicy` | `IfNotPresent` | Image pull policy |
+| `gateway.image.policy.pullSecret` | `""` | Optional registry Secret |
+| `gateway.bans.defaultTtl` | `24h` | Default Slack ban lifetime |
+
+Operator policy edits use `gwctl` against PostgreSQL. Forward the generated
+read-write service, then use the package image as a one-shot CLI:
+
+```sh
+kubectl -n kramerius port-forward svc/gateway-db-rw 15432:5432
+docker run --rm -e GWCTL_DATABASE_URL='postgresql://gateway:<password>@host.docker.internal:15432/gateway' \
+  registry.example.com/kramerius-gateway-policy:1.4.0 export
+```
+
+`gwctl apply -f policy.yaml`, `gwctl ban add ...`, `gwctl ban list`,
+`gwctl profile move ...`, and `gwctl publish --force` use the same connection.
+The one-time migration from `gw:state` is explicit: run
+`gwctl import --from-redis` before switching the gateway to the policy store;
+the chart never imports policy during upgrade.
+
+### Slack route
+
+Set `gateway.slack.enabled: true`, configure its signing secret (directly or
+through `gateway.slack.existingSecret`), and set `networking.slack.host` plus
+`networking.slack.tlsSecretName`. The chart exposes only the exact
+`POST /slack/commands` path on that host. Optional team and user allow-lists
+are `gateway.slack.allowedTeams` and `gateway.slack.allowedUsers`. Slack ban
+records are audited with `actor = slack:<team>/<user>` and use
+`gateway.bans.defaultTtl` when no duration is supplied.
+
 ### Access logs (ClickStack)
 
 With `observability.enabled=true`, the gateway writes JSON access lines to a shared in-memory file and its Vector sidecar sends them to ClickHouse. With observability disabled, nginx writes JSON access logs to stdout for an external collector. This chart does **not** deploy Elasticsearch, Kibana, or Filebeat.

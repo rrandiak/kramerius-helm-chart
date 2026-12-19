@@ -1,0 +1,125 @@
+{{- if .Values.gateway.policyStore.enabled }}
+{{- $ps := .Values.gateway.policyStore }}
+{{- if lt ($ps.publishIntervalSeconds | int) 1 }}
+{{- fail "gateway.policyStore.publishIntervalSeconds must be at least 1" }}
+{{- end }}
+{{- $slack := .Values.gateway.slack | default dict }}
+{{- $dbsecret := $ps.database.existingSecret | default (include "kramerius.database.secretName" (dict "root" . "role" "gateway")) }}
+{{- $dbhost := include "kramerius.database.jdbcHost" (dict "root" . "role" "gateway") }}
+{{- $dbport := include "kramerius.database.jdbcPort" (dict "root" . "role" "gateway") }}
+{{- $db := fromJson (include "kramerius.database.roleConfig" (dict "root" . "role" "gateway")) }}
+{{- $jdbc := $db.jdbc | default dict }}
+{{- $rd := .Values.gateway.redis | default dict }}
+{{- $img := .Values.gateway.image.policy }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway-policy-service
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "kramerius.labels" . | nindent 4 }}
+    app.kubernetes.io/name: gateway-policy
+    app.kubernetes.io/component: gateway-policy
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gateway-policy
+      app.kubernetes.io/component: gateway-policy
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: gateway-policy
+        app.kubernetes.io/component: gateway-policy
+    spec:
+      {{- if $img.pullSecret }}
+      imagePullSecrets:
+        - name: {{ $img.pullSecret | quote }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+      containers:
+        - name: policy
+          image: {{ $img.repository }}:{{ $img.tag | default .Chart.Version }}
+          imagePullPolicy: {{ $img.pullPolicy | default "IfNotPresent" }}
+          command: ["gwctl", "serve"]
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: PORT
+              value: "8080"
+            - name: PUBLISH_INTERVAL_SECONDS
+              value: {{ $ps.publishIntervalSeconds | default 5 | toString | quote }}
+            - name: BAN_DEFAULT_TTL
+              value: {{ .Values.gateway.bans.defaultTtl | default "24h" | quote }}
+            - name: PGHOST
+              value: {{ $dbhost | quote }}
+            - name: PGPORT
+              value: {{ $dbport | toString | quote }}
+            - name: PGDATABASE
+              value: {{ $jdbc.database | default "gateway" | quote }}
+            - name: PGUSER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $dbsecret }}
+                  key: username
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $dbsecret }}
+                  key: password
+            - name: GWCTL_REDIS_URL
+              value: "redis://gateway-redis.{{ .Values.namespace }}.svc.cluster.local:6379/0"
+            {{- if or $rd.existingSecret $rd.password }}
+            - name: REDIS_PASSWORD
+              {{- if $rd.existingSecret }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $rd.existingSecret }}
+                  key: password
+              {{- else }}
+              value: {{ $rd.password | quote }}
+              {{- end }}
+            {{- end }}
+            {{- if or $slack.existingSecret $slack.signingSecret }}
+            - name: SLACK_SIGNING_SECRET
+              {{- if $slack.existingSecret }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $slack.existingSecret }}
+                  key: signingSecret
+              {{- else }}
+              value: {{ $slack.signingSecret | quote }}
+              {{- end }}
+            {{- end }}
+            {{- with $slack.allowedTeams }}
+            - name: SLACK_ALLOWED_TEAMS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- with $slack.allowedUsers }}
+            - name: SLACK_ALLOWED_USERS
+              value: {{ join "," . | quote }}
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 15
+            timeoutSeconds: 2
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 300m
+              memory: 256Mi
+{{- end }}

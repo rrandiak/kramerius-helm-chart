@@ -18,9 +18,11 @@ SCHEMA_VERSION = 1
 
 def connect(url: str | None = None) -> psycopg.Connection[Any]:
     url = url or os.getenv("GWCTL_DATABASE_URL")
-    if not url:
+    if not url and not os.getenv("PGHOST"):
         raise ValueError("GWCTL_DATABASE_URL or --database-url is required")
-    conn = psycopg.connect(url, row_factory=dict_row)
+    conn = (
+        psycopg.connect(url, row_factory=dict_row) if url else psycopg.connect(row_factory=dict_row)
+    )
     check_version(conn)
     # End the read transaction opened by check_version so the first mutation's
     # transaction context starts at the top level and commits on exit.
@@ -30,9 +32,9 @@ def connect(url: str | None = None) -> psycopg.Connection[Any]:
 
 def migrate(url: str | None = None) -> None:
     url = url or os.getenv("GWCTL_DATABASE_URL")
-    if not url:
+    if not url and not os.getenv("PGHOST"):
         raise ValueError("GWCTL_DATABASE_URL or --database-url is required")
-    with psycopg.connect(url) as conn:
+    with psycopg.connect(url) if url else psycopg.connect() as conn:
         conn.execute(files("gateway_policy").joinpath("schema.sql").read_text())
         conn.execute(
             "INSERT INTO schema_version(version) VALUES (%s) ON CONFLICT DO NOTHING",

@@ -291,13 +291,16 @@ end
 
 local function profile_matches(p, req_ip, req_username)
   -- degenerate profile with no identifiers matches nothing
-  if not is_set(p.ip) and not is_set(p.username) and not next(p.headers or {}) then
+  if not is_set(p.ip) and not is_set(p.username) and not next(p.headers or {}) and not is_set(p.hdr_fp) then
     return false
   end
   if is_set(p.ip) and not _M.ip_in_cidrs(req_ip, { p.ip }) then
     return false
   end
   if is_set(p.username) and p.username ~= req_username then
+    return false
+  end
+  if is_set(p.hdr_fp) and p.hdr_fp ~= ngx.var.hdr_fp then
     return false
   end
   for k, v in pairs(p.headers or {}) do

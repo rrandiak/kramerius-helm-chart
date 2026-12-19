@@ -8,6 +8,7 @@
 {{- if hasKey $affinity "enabled" -}}{{- $affinityEnabled = $affinity.enabled -}}{{- end -}}
 {{- $pm := $net.processManager | default dict -}}
 {{- $gm := $net.gatewayManager | default dict -}}
+{{- $slack := $net.slack | default dict -}}
 {{- $ad := $net.admin | default dict -}}
 {{- $hx := $net.hyperdx | default dict -}}
 {{- $mcp := $net.mcp | default dict -}}
@@ -77,6 +78,38 @@ spec:
                 name: gateway-management-client
                 port:
                   name: http
+{{- end }}
+
+{{- if (.Values.gateway.slack.enabled | default false) }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: kramerius-gateway-slack
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "kramerius.labels" . | nindent 4 }}
+  {{- with $slack.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  ingressClassName: {{ $net.className }}
+  tls:
+    - hosts:
+        - {{ $slack.host | quote }}
+      secretName: {{ $slack.tlsSecretName }}
+  rules:
+    - host: {{ $slack.host | quote }}
+      http:
+        paths:
+          - path: /slack/commands
+            pathType: Exact
+            backend:
+              service:
+                name: gateway-policy-service
+                port:
+                  number: 8080
 {{- end }}
 
 {{/* === Admin client === */}}

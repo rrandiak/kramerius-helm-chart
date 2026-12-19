@@ -12,6 +12,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
+from psycopg.rows import dict_row
+
 
 def compile_rows(rows: dict[str, Any], now: datetime | None = None) -> dict[str, Any]:
     now = now or datetime.now(timezone.utc)
@@ -71,13 +73,15 @@ def compile_rows(rows: dict[str, Any], now: datetime | None = None) -> dict[str,
 
 
 def compile_snapshot(conn: Any) -> dict[str, Any]:
-    with conn.cursor() as cur:
+    # The cursor fixes its own row shape: the caller's connection may use any row
+    # factory (store.connect() uses dict_row, where iterating a row yields its keys).
+    with conn.cursor(row_factory=dict_row) as cur:
         cur.execute("SELECT from_hour,to_hour FROM peak_schedule WHERE id=TRUE")
         peakrow = cur.fetchone()
         rows: dict[str, Any] = {
             "peak": {
-                "from": peakrow["from_hour"] if isinstance(peakrow, dict) else peakrow[0],
-                "to": peakrow["to_hour"] if isinstance(peakrow, dict) else peakrow[1],
+                "from": peakrow["from_hour"],
+                "to": peakrow["to_hour"],
             }
             if peakrow
             else {"from": 9, "to": 17}
@@ -90,6 +94,5 @@ def compile_snapshot(conn: Any) -> dict[str, Any]:
         }
         for table, query in queries.items():
             cur.execute(query)
-            cols = [d.name for d in cur.description]
-            rows[table] = [dict(zip(cols, row, strict=True)) for row in cur.fetchall()]
+            rows[table] = [dict(row) for row in cur.fetchall()]
         return compile_rows(rows)

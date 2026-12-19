@@ -17,3 +17,19 @@ Connect with `GWCTL_DATABASE_URL` or `--database-url`; Redis commands use
 `GWCTL_REDIS_URL`. Set `--actor` to override `$USER@<kubectl context or hostname>`.
 
 Run unit checks with `make check`; run Postgres integration checks with `make test-db`.
+
+## `gwctl serve`
+
+The chart runs `gwctl serve` as the policy service. It applies the idempotent
+schema migration at startup, accepts Slack commands at `/slack/commands`, and
+publishes the compiled snapshot from PostgreSQL to Redis on
+`PUBLISH_INTERVAL_SECONDS` (default 5). It compares canonical snapshot JSON
+using SHA-256 and increments `gw:snapshot:version` only when the content
+changes. A missing Redis snapshot is restored even if the hash key remains.
+
+The service uses Python's standard-library `http.server`; Redis and PostgreSQL
+use the package's pinned clients. `/health` is ready only when both stores are
+reachable and a publish succeeded within three intervals. Slack request
+signatures use the raw request body and five-minute timestamp window; team and
+user allow-lists follow the previous management service's behavior. Ban audit
+actors are `slack:<team>/<user>`.

@@ -32,6 +32,12 @@ gateway:
     tag: "1.27.1.2-3-alpine"
     pullPolicy: IfNotPresent
     pullSecret: ""
+    policy:
+      repository: kramerius-gateway-policy
+      # Empty means the chart version.
+      tag: ""
+      pullPolicy: IfNotPresent
+      pullSecret: ""
 
   # Log cosocket errors. Off discards them silently, including DNS failures in user resolution —
   # which is what hid a 30 s stall on the first request per bearer token.
@@ -251,6 +257,23 @@ gateway:
       limits:
         cpu: 200m
         memory: 256Mi
+
+  # PostgreSQL-backed policy and compiled Redis snapshot. Mutually exclusive with managementClient.
+  policyStore:
+    # Enable the Slack publisher and make OpenResty consume gw:snapshot.
+    enabled: false
+    database:
+      # Use an existing Secret with `username` and `password` keys.
+      existingSecret: ""
+    # How often the service compiles policy and refreshes the Redis snapshot.
+    publishIntervalSeconds: 5
+  slack:
+    # Expose only POST /slack/commands on networking.slack.host.
+    enabled: false
+    signingSecret: ""
+    existingSecret: ""
+    allowedTeams: []
+    allowedUsers: []
 
   resources:
     requests:

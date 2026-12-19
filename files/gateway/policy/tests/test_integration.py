@@ -26,6 +26,11 @@ pytestmark = [
 
 @pytest.fixture
 def db():
+    # Reset the version row first: a test may leave a foreign version behind, and
+    # migrate() refuses a database whose version it does not know.
+    with psycopg.connect(URL, autocommit=True) as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY)")
+        conn.execute("TRUNCATE schema_version")
     migrate(URL)
     with psycopg.connect(URL, autocommit=True) as conn:
         conn.execute(
@@ -191,3 +196,26 @@ def test_schema_version_mismatch_is_clear(db):
     db.execute("UPDATE schema_version SET version=999")
     with pytest.raises(ValueError, match="schema version mismatch"):
         check_version(db)
+
+
+def test_compile_is_independent_of_the_connection_row_factory(db):
+    """The publisher compiles through store.connect() (dict_row); the result must be the
+    same as through a tuple-row connection, with real values, not column names."""
+    from psycopg.rows import dict_row
+
+    with db.transaction():
+        db.execute(
+            "INSERT INTO rules(name,position,endpoints,rl_window,rl_peak,rl_off,updated_by)"
+            " VALUES ('r',1,'{/x}',60,10,5,'test')"
+        )
+        db.execute(
+            "INSERT INTO bans(target_cidr,reason,source,created_by)"
+            " VALUES ('192.0.2.1/32','t','operator','test')"
+        )
+    # The row factory store.connect() uses, without its schema-version check (an
+    # earlier test leaves an extra version row behind).
+    with psycopg.connect(URL, row_factory=dict_row) as dict_conn:
+        via_dict = compile_snapshot(dict_conn)
+    assert via_dict == compile_snapshot(db)
+    assert via_dict["bans"]["cidrs"][0]["target"] == "192.0.2.1/32"
+    assert via_dict["global_rules"][0]["windowSeconds"] == 60

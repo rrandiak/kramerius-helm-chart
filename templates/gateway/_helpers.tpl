@@ -49,7 +49,9 @@ Consumed by gateway_config.lua, ratelimiter.lua and peer_sync.lua.
 {{- $rl := .Values.gateway.rateLimiting | default dict -}}
 {{- $ur := .Values.gateway.userResolution | default dict -}}
 {{- $rd := .Values.gateway.redis | default dict -}}
+{{- $ps := .Values.gateway.policyStore | default dict -}}
 return {
+  policy_store = {{ $ps.enabled | default false }},
   rl_burst  = {{ $rl.rlBurst | default 0.5 }},
   dl_burst  = {{ $rl.dlBurst | default 0.5 }},
   poll_secs = {{ .Values.gateway.pollIntervalSeconds | default 5 }},

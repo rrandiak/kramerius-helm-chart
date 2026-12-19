@@ -44,6 +44,10 @@ networking:
     annotations:
       cert-manager.io/cluster-issuer: letsencrypt
       nginx.ingress.kubernetes.io/real-ip-header: X-Forwarded-For
+  slack:
+    host: ""
+    tlsSecretName: ""
+    annotations: {}
   hyperdx:
     host: "hyperdx.k7.example.com"
     tlsSecretName: hyperdx-tls
@@ -63,6 +67,11 @@ gateway:
     tag: "1.27.1.2-3-alpine"
     pullPolicy: IfNotPresent
     pullSecret: "registry-pull-secret"
+    policy:
+      repository: registry.example.com/kramerius-gateway-policy
+      tag: ""
+      pullPolicy: IfNotPresent
+      pullSecret: "registry-pull-secret"
   luaSocketLogErrors: "on"
   trustedProxyCidrs:
     - 10.0.0.0/8
@@ -155,6 +164,17 @@ gateway:
       limits:
         cpu: 200m
         memory: 256Mi
+  policyStore:
+    enabled: false
+    database:
+      existingSecret: ""
+    publishIntervalSeconds: 5
+  slack:
+    enabled: false
+    signingSecret: ""
+    existingSecret: ""
+    allowedTeams: []
+    allowedUsers: []
   resources:
     requests:
       cpu: 100m
@@ -488,6 +508,16 @@ databases:
         maxConnections: ""
       storage:
         size: 50Gi
+        storageClass: fast-ssd
+  gateway:
+    jdbc:
+      password: "gateway-policy-strong-password"
+    cnpg:
+      cluster:
+        name: gateway-db
+        instances: 1
+      storage:
+        size: 5Gi
         storageClass: fast-ssd
 
 # Akubra patterns (paths are fixed by chart mounts).

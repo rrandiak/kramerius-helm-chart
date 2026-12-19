@@ -36,6 +36,9 @@ Cache role is enabled only in CDK mode.
 {{- if ($cdk.enabled | default false) -}}
 {{- $roles = append $roles "cache" -}}
 {{- end -}}
+{{- if ((.Values.gateway | default dict).policyStore | default dict).enabled -}}
+{{- $roles = append $roles "gateway" -}}
+{{- end -}}
 {{- join "," $roles -}}
 {{- end }}
 
@@ -48,6 +51,12 @@ Returns JSON so callers can parse with fromJson.
 {{- $role := .role -}}
 {{- $all := $root.Values.databases | default dict -}}
 {{- $cfg := index $all $role | default dict -}}
+{{- if eq $role "gateway" -}}
+{{- $policyDb := (((($root.Values.gateway | default dict).policyStore | default dict).database) | default dict) -}}
+{{- if $policyDb.existingSecret -}}
+{{- $_ := set $cfg "existingSecret" $policyDb.existingSecret -}}
+{{- end -}}
+{{- end -}}
 {{- toJson $cfg -}}
 {{- end }}
 

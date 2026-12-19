@@ -116,6 +116,36 @@ databases:
         size: 10Gi
         storageClass: ""
 
+  # Policy store DB; rendered only when gateway.policyStore.enabled is true.
+  gateway:
+    # Per-role mode override: cnpg | pg | external. Empty = inherit databases.mode.
+    mode: ""
+    # Existing Secret must have username and password keys.
+    existingSecret: ""
+    # Required when mode=external.
+    external:
+      host: ""
+      port: 5432
+    jdbc:
+      database: gateway
+      username: gateway
+      password: changeme
+      params: ""
+    cnpg:
+      cluster:
+        name: gateway-db
+        instances: 1
+        maxConnections: ""
+      storage:
+        size: 5Gi
+        storageClass: ""
+    pg:
+      host: ""
+      port: 5432
+      storage:
+        size: 5Gi
+        storageClass: ""
+
   # Cache DB.
   cache:
     # Per-role mode override: cnpg | pg | external. Empty = inherit databases.mode.

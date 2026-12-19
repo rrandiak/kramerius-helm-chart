@@ -9,7 +9,7 @@ RUN_DIR     := $(CHART_ROOT).run
 .DEFAULT_GOAL := help
 MAKEFLAGS += --no-print-directory
 
-.PHONY: help run stop logs mutation-check \
+.PHONY: help run stop logs mutation-check policy-gateway-check \
 	check lint render-check negative-check rollout-check values-check netpol-check config-check clickhouse-check detection-check gateway-check redis-check lua-check python-check clickhouse-backup-check blackbox-check smoke-check renovate-config-check vector-check load-check
 
 help: ## Show this help
@@ -29,7 +29,7 @@ logs: ## Follow the local dev stack logs
 
 # ─── Quality gate (CI runs `make check`) ───
 
-check: lint render-check negative-check rollout-check values-check netpol-check config-check clickhouse-check detection-check gateway-check redis-check lua-check python-check clickhouse-backup-check hpa-check vector-check policy-check policy-db-check ## Run every chart check
+check: lint render-check negative-check rollout-check values-check netpol-check config-check clickhouse-check detection-check gateway-check redis-check lua-check python-check clickhouse-backup-check hpa-check vector-check policy-check policy-db-check policy-gateway-check ## Run every chart check
 
 lint: ## helm lint against every values profile
 	@for profile in minimal standard cdk maximal; do \
@@ -103,3 +103,6 @@ policy-check: ## Gateway policy package unit checks
 
 policy-db-check: ## Gateway policy Postgres integration checks (needs docker/podman)
 	$(MAKE) -C $(CHART_ROOT)files/gateway/policy test-db
+
+policy-gateway-check: ## Exercise a published policy snapshot through the gateway (needs docker/podman)
+	$(CHART_ROOT)ci/policy-gateway-cases.sh
