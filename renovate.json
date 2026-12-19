@@ -1,0 +1,43 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended"
+  ],
+  "enabledManagers": ["github-actions", "custom.regex"],
+  "automerge": false,
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Chart image values kept as repository/tag pairs",
+      "managerFilePatterns": [
+        "/^values.*\\.yaml$/",
+        "/^templates\\/[^/]+\\/values\\.part\\.yaml$/"
+      ],
+      "matchStrings": [
+        "repository:\\s*(?<depName>[A-Za-z0-9._/-]+)\\s*\\n\\s*tag:\\s*[\\\"']?(?<currentValue>[^\\\"'#\\s]+)"
+      ],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "Pinned container images in CI scripts and manifests",
+      "managerFilePatterns": ["/^ci/.*\\.(sh|yaml)$/"],
+      "matchStrings": [
+        "(?:NODE_IMAGE=|image:\\s*)[\\\"']?(?<depName>[A-Za-z0-9._/-]+):(?<currentValue>[A-Za-z0-9._-]+)"
+      ],
+      "datasourceTemplate": "docker"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Kramerius image tags move with Chart.yaml appVersion",
+      "matchManagers": ["custom.regex"],
+      "matchPackageNames": [
+        "ceskaexpedice/kramerius",
+        "ceskaexpedice/curator-worker",
+        "ceskaexpedice/cdk-worker"
+      ],
+      "groupName": "Kramerius images (update with appVersion)"
+    }
+  ]
+}

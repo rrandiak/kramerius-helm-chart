@@ -1,0 +1,55 @@
+# Small, isolated values for the kind observability smoke. The manifest selector
+# applies only observability-labelled resources and their referenced objects.
+namespace: smoke
+networking:
+  enabled: false
+gateway:
+  managementClient:
+    enabled: false
+adminClient:
+  enabled: false
+observability:
+  enabled: true
+  mcp:
+    enabled: true
+    authToken: smoke-token-change-me
+    clickhousePassword: smoke-mcp-password
+    resources:
+      requests: { cpu: 25m, memory: 64Mi }
+      limits: { cpu: 250m, memory: 256Mi }
+  clickhouse:
+    user: smoke
+    password: smoke-password
+    storage:
+      storageClass: standard
+      size: 2Gi
+    resources:
+      requests: { cpu: 250m, memory: 1Gi }
+      limits: { cpu: "1", memory: 2Gi }
+    maintenance:
+      tableWaitSeconds: 30
+  mongodb:
+    storage:
+      storageClass: standard
+      size: 1Gi
+    resources:
+      requests: { cpu: 50m, memory: 128Mi }
+      limits: { cpu: 250m, memory: 512Mi }
+  hyperdx:
+    apiKey: smoke-hyperdx-key
+    resources:
+      requests: { cpu: 50m, memory: 128Mi }
+      limits: { cpu: 500m, memory: 512Mi }
+  otel:
+    collector:
+      enabled: true
+      resources:
+        requests: { cpu: 50m, memory: 128Mi }
+        limits: { cpu: 500m, memory: 512Mi }
+  vector:
+    buffer:
+      storage:
+        storageClass: standard
+  detection:
+    enabled: true
+    clickhousePassword: smoke-detection-password

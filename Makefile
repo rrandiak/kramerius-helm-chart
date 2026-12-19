@@ -10,7 +10,7 @@ RUN_DIR     := $(CHART_ROOT).run
 MAKEFLAGS += --no-print-directory
 
 .PHONY: help run stop logs \
-	check lint render-check negative-check rollout-check values-check netpol-check config-check clickhouse-check detection-check gateway-check redis-check lua-check python-check clickhouse-backup-check blackbox-check
+	check lint render-check negative-check rollout-check values-check netpol-check config-check clickhouse-check detection-check gateway-check redis-check lua-check python-check clickhouse-backup-check blackbox-check smoke-check renovate-config-check
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -82,3 +82,9 @@ lua-check: ## Lua unit tests (ci/lua/) with resty against files/gateway (needs d
 
 python-check: ## Management client unit tests in its own image (needs docker/podman)
 	$(CHART_ROOT)ci/python-cases.sh
+
+smoke-check: ## Validate manifests against kind and run the observability subset (slow; needs Docker)
+	$(CHART_ROOT)ci/smoke/run.sh
+
+renovate-config-check: ## Validate Renovate config with the pinned Renovate image (needs Docker)
+	$(CHART_ROOT)ci/renovate-config-check.sh
