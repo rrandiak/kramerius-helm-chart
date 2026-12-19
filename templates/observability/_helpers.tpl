@@ -104,7 +104,31 @@ entry here; templates do not need a second list to drift out of sync.
   "errorBudgetBurn" (dict "file" "error-budget-burn" "params" (dict "slo_target" "sloTarget" "burn_rate_1h" "burnRate1h" "burn_rate_6h" "burnRate6h" "min_requests" "minRequests"))
   "clickhouseGrowth" (dict "file" "clickhouse-growth" "params" (dict "min_free_pct" "minFreePct" "max_table_gib" "maxTableGiB"))
   "blackbox" (dict "file" "blackbox" "params" (dict "sustained_minutes" "sustainedMinutes" "latency_factor" "latencyFactor"))
+  "latencyRegression" (dict "file" "latency-regression" "params" (dict "factor" "factor" "sustained_buckets" "sustainedBuckets" "min_requests" "minRequests"))
+  "spanFanout" (dict "file" "span-fanout" "params" (dict "week_over_week_pct" "weekOverWeekPct" "min_calls" "minCalls"))
+  "newException" (dict "file" "new-exception" "params" (dict "lookback_days" "lookbackDays"))
+  "upstreamSkew" (dict "file" "upstream-skew" "params" (dict "share_factor" "shareFactor" "queue_ms" "queueMs"))
   | toJson -}}
+{{- end }}
+
+{{/*
+Some detector SQL depends on optional telemetry exporters. Keep the SQL out
+of both the ConfigMap and its checksum until the collector will create those
+source tables, so an otherwise healthy scheduled run is not marked failed.
+*/}}
+{{- define "kramerius.observability.detectionSourceEnabled" -}}
+{{- $key := .key -}}
+{{- $root := .root -}}
+{{- $otel := (($root.Values.observability | default dict).otel | default dict) -}}
+{{- $collector := ($otel.collector | default dict) -}}
+{{- if eq $key "newException" -}}
+  {{- and (eq (include "kramerius.observability.otelCollectorEnabled" $root) "true") (eq (include "kramerius.observability.collectorLogsEnabled" $root) "true") | toString -}}
+{{- else if eq $key "spanFanout" -}}
+  {{- $spanMetrics := ($collector.spanMetrics | default dict) -}}
+  {{- and (eq (include "kramerius.observability.otelCollectorEnabled" $root) "true") ($spanMetrics.enabled | default false) (eq (include "kramerius.observability.collectorMetricsEnabled" $root) "true") | toString -}}
+{{- else -}}
+  true
+{{- end -}}
 {{- end }}
 
 {{- define "kramerius.observability.detectionChecksum" -}}
@@ -115,7 +139,7 @@ entry here; templates do not need a second list to drift out of sync.
 {{- $_ := set $rendered "detectors" $detectors -}}
 {{- range $key, $definition := $files -}}
   {{- $cfg := (index $detectors $key) | default dict -}}
-  {{- if ($cfg.enabled | default false) -}}
+  {{- if and ($cfg.enabled | default false) (eq (include "kramerius.observability.detectionSourceEnabled" (dict "root" $ "key" $key)) "true") -}}
     {{- $_ := set $rendered (printf "%s.sql" $definition.file) ($.Files.Get (printf "files/observability/detection/%s.sql" $definition.file)) -}}
   {{- end -}}
 {{- end -}}

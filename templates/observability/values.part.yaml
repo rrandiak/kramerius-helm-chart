@@ -245,6 +245,26 @@ observability:
         enabled: false
         sustainedMinutes: 10
         latencyFactor: 2
+      # Endpoint p99 above the matching hour-of-week baseline for several buckets.
+      latencyRegression:
+        enabled: true
+        factor: 2.0
+        sustainedBuckets: 3
+        minRequests: 100
+      # Exact internal calls per route request compared with the same day last week.
+      spanFanout:
+        enabled: true
+        weekOverWeekPct: 50
+        minCalls: 100
+      # Exception types first observed within the current hour.
+      newException:
+        enabled: true
+        lookbackDays: 14
+      # A hot upstream pod or a material gateway-to-upstream latency gap.
+      upstreamSkew:
+        enabled: true
+        shareFactor: 2.0
+        queueMs: 100
     # Small client-only CronJob; it runs the ClickHouse CLI and wget.
     resources:
       requests:

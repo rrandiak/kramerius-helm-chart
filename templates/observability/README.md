@@ -880,6 +880,19 @@ The Secret also needs `clickhouse-password`; alternatively provide that value
 directly through `clickhousePassword`. Rotating an externally managed Secret
 requires restarting the CronJob's pods so the next run reads the new value.
 
+| Detector | Source | Fires on |
+|---|---|---|
+| `latency-regression` | `v_endpoint_latency_5m` | p99 above the average same hour-of-week slot from the prior three weeks for each sustained bucket. |
+| `span-fanout` | `v_span_call_rate` and `nginx_access_logs` | Exact calls per route request up by the configured percentage over the same 24 hours one week earlier. |
+| `new-exception` | `v_logs_errors` | An exception type seen in the current hour and absent from the configured lookback. |
+| `upstream-skew` | `v_upstream_balance` | A pod takes too large a fraction of requests, or gateway p95 exceeds upstream p95 by the queue threshold. |
+
+Every detector must bound each telemetry table it reads by time; optional-source
+detectors are included only when their collector pipeline is enabled. The current
+queries bound latency to four matching windows, fan-out to the current and prior
+24-hour windows, exceptions to the lookback and current hour, upstream balance to
+30 minutes, and error-budget burn to six hours.
+
 | Value | Default | Description |
 |---|---:|---|
 | `observability.detection.enabled` | `false` | Enables the Secret, ConfigMap, and CronJob; also makes the maintenance Job create the detector user and `default.detections`. |
@@ -895,7 +908,25 @@ requires restarting the CronJob's pods so the next run reads the new value.
 | `observability.detection.detectors.clickhouseGrowth.enabled` | `true` | Evaluates ClickHouse disk free space and table size. |
 | `observability.detection.detectors.clickhouseGrowth.minFreePct` | `15` | Fires below this disk free-space percentage. |
 | `observability.detection.detectors.clickhouseGrowth.maxTableGiB` | `50` | Fires above this individual table size in GiB. |
+| `observability.detection.detectors.latencyRegression.enabled` | `true` | Evaluates endpoint p99 against the matching five-minute slot in the previous three weeks. |
+| `observability.detection.detectors.latencyRegression.factor` | `2.0` | Required multiple above the average matching hour-of-week baseline. |
+| `observability.detection.detectors.latencyRegression.sustainedBuckets` | `3` | Consecutive complete buckets that must exceed the baseline. |
+| `observability.detection.detectors.latencyRegression.minRequests` | `100` | Minimum requests in each current bucket. |
+| `observability.detection.detectors.spanFanout.enabled` | `true` | Evaluates exact calls per route request against the same 24-hour window one week earlier. |
+| `observability.detection.detectors.spanFanout.weekOverWeekPct` | `50` | Minimum percentage increase; equality does not fire. |
+| `observability.detection.detectors.spanFanout.minCalls` | `100` | Minimum calls for the span in the current window. |
+| `observability.detection.detectors.newException.enabled` | `true` | Finds exception types present in the current hour and absent from the lookback. |
+| `observability.detection.detectors.newException.lookbackDays` | `14` | Historical window used to decide whether a type is new. |
+| `observability.detection.detectors.upstreamSkew.enabled` | `true` | Finds an overloaded upstream pod or gateway-side queueing. |
+| `observability.detection.detectors.upstreamSkew.shareFactor` | `2.0` | Required multiple of fair request share; applies only with at least two pods. |
+| `observability.detection.detectors.upstreamSkew.queueMs` | `100` | Minimum gateway p95 minus upstream p95 in milliseconds. |
 | `observability.detection.resources` | `50m` CPU / `128Mi` memory request; `500m` / `512Mi` limit | Resources for the detector container. |
+
+`span-fanout` and `new-exception` read OTEL tables created by the collector. If
+those tables do not exist yet, their SQL evaluation fails; the runner prints a
+`FAILED: <detector>.sql` line, continues evaluating the other files, and exits
+nonzero so the failed run is visible in the CronJob status. Enable those
+detectors once their source tables have been created.
 
 Read the current state and the query behind it with:
 

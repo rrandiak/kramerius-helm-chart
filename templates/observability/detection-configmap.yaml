@@ -16,7 +16,7 @@ data:
 {{ .Files.Get "files/observability/detection-run.sh" | indent 4 }}
   {{- range $key, $definition := $files }}
   {{- $cfg := (index $detectors $key) | default dict }}
-  {{- if ($cfg.enabled | default false) }}
+  {{- if and ($cfg.enabled | default false) (eq (include "kramerius.observability.detectionSourceEnabled" (dict "root" $ "key" $key)) "true") }}
   {{ $definition.file }}.sql: |
 {{ $.Files.Get (printf "files/observability/detection/%s.sql" $definition.file) | indent 4 }}
   {{- end }}

@@ -22,7 +22,7 @@
 # No `set -e`: one broken detector is reported and the others still run.
 set -u
 
-readonly DETECTOR_DIR=/detectors
+readonly DETECTOR_DIR=${DETECTOR_DIR:-/detectors}
 failed=0
 
 ch() {
@@ -96,6 +96,9 @@ run_detector() {
 
 for file in "$DETECTOR_DIR"/*.sql; do
   [ -e "$file" ] || continue
+  if [ -n "${DETECTOR_FILTER:-}" ] && [ "$(basename "$file" .sql)" != "$DETECTOR_FILTER" ]; then
+    continue
+  fi
   run_detector "$file" || { echo "FAILED: $(basename "$file")"; failed=1; }
 done
 

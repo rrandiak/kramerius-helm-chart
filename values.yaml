@@ -1250,6 +1250,23 @@ observability:
         enabled: false
         sustainedMinutes: 10
         latencyFactor: 2
+      # Additional telemetry detectors, enabled for dry-run evaluation.
+      latencyRegression:
+        enabled: true
+        factor: 2.0
+        sustainedBuckets: 3
+        minRequests: 100
+      spanFanout:
+        enabled: true
+        weekOverWeekPct: 50
+        minCalls: 100
+      newException:
+        enabled: true
+        lookbackDays: 14
+      upstreamSkew:
+        enabled: true
+        shareFactor: 2.0
+        queueMs: 100
     resources:
       requests:
         cpu: "50m"

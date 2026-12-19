@@ -29,6 +29,35 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$RUN_DIR/record"
+render_sources() {
+  local output="$1" logs_enabled="$2"
+  helm template kramerius "$CHART_ROOT" \
+    -f "$CHART_ROOT/values.maximal.yaml" -f "$CHART_ROOT/ci/values.ci.yaml" \
+    --set observability.detection.enabled=true \
+    --set observability.detection.clickhousePassword="$DETECTOR_PASSWORD" \
+    --set observability.otel.krameriusPublic.signals.logs.enabled="$logs_enabled" \
+    --set observability.otel.signals.metrics.enabled=false \
+    --set observability.otel.collector.spanMetrics.enabled=false \
+    >"$output"
+}
+render_sources "$RUN_DIR/sources-off.yaml" false
+if grep -q '^  new-exception.sql:' "$RUN_DIR/sources-off.yaml"; then
+  echo "FAIL default logs off omits new-exception.sql: key was rendered"
+  exit 1
+fi
+echo "ok   default logs off omits new-exception.sql"
+if grep -q '^  span-fanout.sql:' "$RUN_DIR/sources-off.yaml"; then
+  echo "FAIL disabled spanmetrics omits span-fanout.sql: key was rendered"
+  exit 1
+fi
+echo "ok   disabled spanmetrics omits span-fanout.sql"
+render_sources "$RUN_DIR/logs-on.yaml" true
+if grep -q '^  new-exception.sql:' "$RUN_DIR/logs-on.yaml"; then
+  echo "ok   enabled logs render new-exception.sql"
+else
+  echo "FAIL enabled logs render new-exception.sql: key was absent"
+  exit 1
+fi
 helm template kramerius "$CHART_ROOT" \
   -f "$CHART_ROOT/values.maximal.yaml" -f "$CHART_ROOT/ci/values.ci.yaml" \
   --set observability.detection.enabled=true \
@@ -44,6 +73,14 @@ helm template kramerius "$CHART_ROOT" \
   --set observability.detection.detectors.blackbox.enabled=true \
   --set observability.detection.detectors.blackbox.sustainedMinutes=1 \
   --set observability.detection.detectors.blackbox.latencyFactor=2 \
+  --set observability.detection.detectors.latencyRegression.factor=2 \
+  --set observability.detection.detectors.latencyRegression.sustainedBuckets=3 \
+  --set observability.detection.detectors.latencyRegression.minRequests=1 \
+  --set observability.detection.detectors.spanFanout.weekOverWeekPct=50 \
+  --set observability.detection.detectors.spanFanout.minCalls=1 \
+  --set observability.detection.detectors.newException.lookbackDays=14 \
+  --set observability.detection.detectors.upstreamSkew.shareFactor=1.5 \
+  --set observability.detection.detectors.upstreamSkew.queueMs=10 \
   >"$RUN_DIR/rendered.yaml"
 python3 "$CHART_ROOT/ci/manifests.py" extract "$RUN_DIR/rendered.yaml" "$RUN_DIR/config" \
   'clickhouse-maintenance.sh' '*.sql' 'detection-run.sh' 'error-budget-burn.sql' 'clickhouse-growth.sql' 'blackbox.sql'
@@ -51,6 +88,12 @@ readonly SQL_DIR="$RUN_DIR/config/clickhouse-maintenance"
 readonly DETECTORS_DIR="$RUN_DIR/config/detection"
 test -s "$SQL_DIR/clickhouse-maintenance.sh"
 test -s "$DETECTORS_DIR/detection-run.sh"
+if [[ -s "$DETECTORS_DIR/span-fanout.sql" ]]; then
+  echo "ok   enabled spanmetrics pipeline renders span-fanout.sql"
+else
+  echo "FAIL enabled spanmetrics pipeline renders span-fanout.sql: key was absent"
+  exit 1
+fi
 
 "$DOCKER" network create "$NETWORK" >/dev/null
 "$DOCKER" run -d --name "$WEBHOOK" --network "$NETWORK" \
@@ -78,11 +121,12 @@ run_maintenance() {
     "$CONTAINER" sh /sql/clickhouse-maintenance.sh
 }
 run_runner() {
-  local webhook="$1"
+  local webhook="$1" filter="${2:-}"
   "$DOCKER" exec -u 101:101 \
     -e CH_HOST=localhost -e CLICKHOUSE_USER=detector \
     -e CLICKHOUSE_PASSWORD="$DETECTOR_PASSWORD" -e WEBHOOK_URL="$webhook" \
-    -e DETECTOR_PARAMS="--param_slo_target=$SLO_TARGET --param_burn_rate_1h=$BURN_RATE --param_burn_rate_6h=$BURN_RATE --param_min_requests=1 --param_sustained_minutes=1 --param_latency_factor=2" \
+    -e DETECTOR_FILTER="$filter" \
+    -e DETECTOR_PARAMS="--param_slo_target=$SLO_TARGET --param_burn_rate_1h=$BURN_RATE --param_burn_rate_6h=$BURN_RATE --param_min_requests=1 --param_factor=2 --param_sustained_buckets=3 --param_week_over_week_pct=50 --param_min_calls=1 --param_lookback_days=14 --param_share_factor=1.5 --param_queue_ms=10 --param_sustained_minutes=1 --param_latency_factor=2" \
     "$CONTAINER" sh /detectors/detection-run.sh
 }
 call_count() {
@@ -108,6 +152,7 @@ for _ in $(seq 60); do
   sleep 1
 done
 as_admin --query "SELECT 1" >/dev/null
+as_admin --multiquery <"$CHART_ROOT/ci/fixtures/clickhouse-pre-1.4.0.sql"
 maintenance_rc=0
 run_maintenance >"$RUN_DIR/maintenance.log" 2>&1 || maintenance_rc=$?
 expect "maintenance creates schema and detector user" 0 "$maintenance_rc"
@@ -171,5 +216,44 @@ expect "detector cannot insert into nginx_access_logs" denied \
   "$(as_detector --query "INSERT INTO default.nginx_access_logs (timestamp, remote_addr, request_method, request_uri, path, status, body_bytes_sent, response_time_ms, http_referer, http_user_agent) VALUES (now(), '', '', '', '', 200, 0, 0, '', '')" >/dev/null 2>&1 && echo allowed || echo denied)"
 expect "detector cannot drop a table" denied \
   "$(as_detector --query "DROP TABLE default.nginx_access_logs" >/dev/null 2>&1 && echo allowed || echo denied)"
+
+# Each new detector is evaluated in isolation. Values at the strict threshold
+# are seeded alongside the positive entity to prove equality remains healthy.
+as_admin --query "INSERT INTO default.nginx_access_logs (timestamp, remote_addr, request_method, request_uri, path, endpoint, status, body_bytes_sent, response_time_ms, upstream_response_time_ms, upstream_addr, http_referer, http_user_agent) SELECT toDateTime64(toStartOfFiveMinute(now()) - toIntervalWeek(toUInt32(intDiv(number,6)+1)) - toIntervalMinute(toUInt32((modulo(intDiv(number,2),3)+1)*5)),3), '192.0.2.9', 'GET', '/', '/', if(modulo(number,2)=0,'/latency-fire','/latency-boundary'), 200, 1, 10, 0, '', '', 'ci' FROM numbers(18)"
+as_admin --query "INSERT INTO default.nginx_access_logs (timestamp, remote_addr, request_method, request_uri, path, endpoint, status, body_bytes_sent, response_time_ms, upstream_response_time_ms, upstream_addr, http_referer, http_user_agent) SELECT toDateTime64(toStartOfFiveMinute(now()) - toIntervalMinute(toUInt32((modulo(intDiv(number,2),3)+1)*5)),3), '192.0.2.10', 'GET', '/', '/', if(modulo(number,2)=0,'/latency-fire','/latency-boundary'), 200, 1, if(modulo(number,2)=0,21,20), 0, '', '', 'ci' FROM numbers(6)"
+run_runner "" latency-regression >"$RUN_DIR/latency.log"
+expect "latency regression fires only above baseline for sustained buckets" 1 "$(as_admin --query "SELECT count() FROM default.detections FINAL WHERE detector='latency-regression' AND state='firing'")"
+expect "latency regression identifies endpoint" /latency-fire "$(as_admin --query "SELECT entity FROM default.detections FINAL WHERE detector='latency-regression' AND state='firing'")"
+
+as_admin --query "INSERT INTO default.otel_metrics_sum VALUES \
+('public','traces.span.metrics.calls',{'span.name':'GET /fanout-fire','span.kind':'SPAN_KIND_SERVER','http.route':'/fanout-fire','http.request.method':'GET','http.response.status_code':'200','status.code':'STATUS_CODE_UNSET'},now64(9)-INTERVAL 1 MINUTE,100), \
+('public','traces.span.metrics.calls',{'span.name':'GET /fanout-fire','span.kind':'SPAN_KIND_SERVER','http.route':'/fanout-fire','http.request.method':'GET','http.response.status_code':'200','status.code':'STATUS_CODE_UNSET'},now64(9)-INTERVAL 7 DAY-INTERVAL 1 MINUTE,100), \
+('storage','traces.span.metrics.calls',{'span.name':'read','span.kind':'SPAN_KIND_INTERNAL','http.route':'/fanout-fire','http.request.method':'GET','http.response.status_code':'200','status.code':'STATUS_CODE_UNSET'},now64(9)-INTERVAL 1 MINUTE,200), \
+('storage','traces.span.metrics.calls',{'span.name':'read','span.kind':'SPAN_KIND_INTERNAL','http.route':'/fanout-fire','http.request.method':'GET','http.response.status_code':'200','status.code':'STATUS_CODE_UNSET'},now64(9)-INTERVAL 7 DAY-INTERVAL 1 MINUTE,100), \
+('public','traces.span.metrics.calls',{'span.name':'GET /fanout-boundary','span.kind':'SPAN_KIND_SERVER','http.route':'/fanout-boundary','http.request.method':'GET','http.response.status_code':'200','status.code':'STATUS_CODE_UNSET'},now64(9)-INTERVAL 1 MINUTE,100), \
+('public','traces.span.metrics.calls',{'span.name':'GET /fanout-boundary','span.kind':'SPAN_KIND_SERVER','http.route':'/fanout-boundary','http.request.method':'GET','http.response.status_code':'200','status.code':'STATUS_CODE_UNSET'},now64(9)-INTERVAL 7 DAY-INTERVAL 1 MINUTE,100), \
+('storage','traces.span.metrics.calls',{'span.name':'read','span.kind':'SPAN_KIND_INTERNAL','http.route':'/fanout-boundary','http.request.method':'GET','http.response.status_code':'200','status.code':'STATUS_CODE_UNSET'},now64(9)-INTERVAL 1 MINUTE,150), \
+('storage','traces.span.metrics.calls',{'span.name':'read','span.kind':'SPAN_KIND_INTERNAL','http.route':'/fanout-boundary','http.request.method':'GET','http.response.status_code':'200','status.code':'STATUS_CODE_UNSET'},now64(9)-INTERVAL 7 DAY-INTERVAL 1 MINUTE,100)"
+expect "fanout fixtures include SERVER and INTERNAL span dimensions" 8 "$(as_admin --query "SELECT count() FROM default.otel_metrics_sum WHERE MetricName='traces.span.metrics.calls' AND Attributes['span.kind'] IN ('SPAN_KIND_SERVER','SPAN_KIND_INTERNAL') AND Attributes['http.route'] IN ('/fanout-fire','/fanout-boundary')")"
+expect "fanout current/baseline route calls are 100/100" 100/100 "$(as_admin --query "SELECT concat(toString(sumIf(Value,TimeUnix>=now()-INTERVAL 24 HOUR AND Attributes['span.kind']='SPAN_KIND_SERVER')),'/',toString(sumIf(Value,TimeUnix>=now()-INTERVAL 8 DAY AND TimeUnix<now()-INTERVAL 7 DAY AND Attributes['span.kind']='SPAN_KIND_SERVER'))) FROM default.otel_metrics_sum WHERE Attributes['http.route']='/fanout-fire'")"
+run_runner "" span-fanout >"$RUN_DIR/span-fanout.log"
+expect "span fanout fires above the week-over-week threshold only" 1 "$(as_admin --query "SELECT count() FROM default.detections FINAL WHERE detector='span-fanout' AND state='firing'")"
+expect "span fanout identifies route and span" storage:read:/fanout-fire "$(as_admin --query "SELECT entity FROM default.detections FINAL WHERE detector='span-fanout' AND state='firing'")"
+
+as_admin --query "INSERT INTO default.otel_logs VALUES (now64(9),'',17,'svc','logger','fresh exception',{'exception.type':'FreshError'}),(now64(9)-INTERVAL 1 DAY,'',17,'svc','logger','old exception',{'exception.type':'KnownError'})"
+run_runner "" new-exception >"$RUN_DIR/new-exception.log"
+expect "new exception fires only for a type absent from the lookback" 1 "$(as_admin --query "SELECT count() FROM default.detections FINAL WHERE detector='new-exception' AND state='firing'")"
+expect "new exception identifies signature" svc:logger:FreshError "$(as_admin --query "SELECT entity FROM default.detections FINAL WHERE detector='new-exception' AND state='firing'")"
+
+as_admin --query "INSERT INTO default.nginx_access_logs (timestamp, remote_addr, request_method, request_uri, path, endpoint, status, body_bytes_sent, response_time_ms, upstream_response_time_ms, upstream_addr, http_referer, http_user_agent) SELECT now64(3), concat('192.0.2.', toString(number+1)), 'GET', '/', '/', '/upstream', 200, 1, if(number < 80, 120, 110), if(number < 80, 100, 100), if(number < 80, 'pod-a:8080', 'pod-b:8080'), '', 'ci' FROM numbers(100)"
+run_runner "" upstream-skew >"$RUN_DIR/upstream-skew.log"
+expect "upstream skew finds overloaded pod and queue gap" 2 "$(as_admin --query "SELECT count() FROM default.detections FINAL WHERE detector='upstream-skew' AND state='firing'")"
+expect "upstream skew reports pod and queue entities" 2 "$(as_admin --query "SELECT countIf(entity IN ('pod:pod-a:8080','queue:pod-a:8080')) FROM default.detections FINAL WHERE detector='upstream-skew' AND state='firing'")"
+
+# Large downloads on slow connections: gateway time far above upstream time
+# because the body takes seconds to send, not because requests queue.
+as_admin --query "INSERT INTO default.nginx_access_logs (timestamp, remote_addr, request_method, request_uri, path, endpoint, status, body_bytes_sent, response_time_ms, upstream_response_time_ms, upstream_addr, http_referer, http_user_agent) SELECT now64(3), concat('198.51.100.', toString(number+1)), 'GET', '/', '/', '/image', 200, 5000000, 8000, 100, 'pod-b:8080', '', 'ci' FROM numbers(100)"
+run_runner "" upstream-skew >"$RUN_DIR/upstream-skew-large.log"
+expect "upstream skew ignores the send time of large responses" 0 "$(as_admin --query "SELECT count() FROM default.detections FINAL WHERE detector='upstream-skew' AND state='firing' AND entity='queue:pod-b:8080'")"
 
 exit "$failed"
