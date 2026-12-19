@@ -1,0 +1,10 @@
+# Small, isolated policy used only by ci/load/run.sh.
+namespace: luna-load
+gateway:
+  trustedProxyCidrs:
+    - 172.16.0.0/12
+  curatorPathPrefix: ""
+  sessionAffinity:
+    enabled: false
+    refreshIntervalSeconds: 2
+  pollIntervalSeconds: 1

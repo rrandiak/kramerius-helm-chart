@@ -10,7 +10,7 @@ RUN_DIR     := $(CHART_ROOT).run
 MAKEFLAGS += --no-print-directory
 
 .PHONY: help run stop logs mutation-check \
-	check lint render-check negative-check rollout-check values-check netpol-check config-check clickhouse-check detection-check gateway-check redis-check lua-check python-check clickhouse-backup-check blackbox-check smoke-check renovate-config-check vector-check
+	check lint render-check negative-check rollout-check values-check netpol-check config-check clickhouse-check detection-check gateway-check redis-check lua-check python-check clickhouse-backup-check blackbox-check smoke-check renovate-config-check vector-check load-check
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -94,3 +94,6 @@ renovate-config-check: ## Validate Renovate config with the pinned Renovate imag
 
 mutation-check: ## Run a sampled mutation test suite (slow; not part of check)
 	python3 $(CHART_ROOT)ci/mutation/mutate.py --max 40 --seed 1 $(MUTATION_ARGS)
+
+load-check: ## Run gateway load scenarios (LOAD_SCENARIO selects one; needs docker/podman and k6 image)
+	$(CHART_ROOT)ci/load/run.sh
