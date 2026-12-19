@@ -53,6 +53,9 @@ expect_failure "exposed mcp without a TLS secret" "networking.mcp.tlsSecretName 
 
 expect_failure "agents without a library name" "agents.libraryName is required" \
   "${MAXIMAL[@]}" --set agents.libraryName=
+expect_failure "NetworkPolicies without an ingress namespace selector" \
+  "networkPolicies.ingressController.namespaceSelector must not be empty" \
+  "${MAXIMAL[@]}" --set networkPolicies.enabled=true
 expect_failure "agents with an API URL Kramerius does not serve" \
   "agents.krameriusApiUrl must end with /api/client/v7.0" \
   "${MAXIMAL[@]}" --set agents.krameriusApiUrl=https://example.org/search

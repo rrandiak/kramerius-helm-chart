@@ -36,6 +36,10 @@ spec:
   # collector's tables, then a margin for MODIFY TTL.
   activeDeadlineSeconds: {{ add 900 ($m.tableWaitSeconds | default 300) }}
   template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: clickhouse-maintenance
+        app.kubernetes.io/component: observability
     spec:
       restartPolicy: Never
       {{- if (($c.image | default dict).pullSecret) }}

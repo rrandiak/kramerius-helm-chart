@@ -1,0 +1,23 @@
+{{- if and (eq (include "kramerius.networkPolicies.enabled" .) "true") .Values.agents.enabled .Values.agents.mcp.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kramerius-agents-ingress
+  namespace: {{ .Values.namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kramerius-agents
+      app.kubernetes.io/component: agents
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        {{- include "kramerius.networkPolicies.ingressPeer" . | nindent 8 }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: gateway
+              app.kubernetes.io/component: gateway
+      ports:
+        - protocol: TCP
+          port: 8080
+{{- end }}

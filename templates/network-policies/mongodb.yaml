@@ -1,0 +1,21 @@
+{{- if and (eq (include "kramerius.networkPolicies.enabled" .) "true") (eq (include "kramerius.observability.enabled" .) "true") }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mongodb-ingress
+  namespace: {{ .Values.namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: mongodb
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: hyperdx
+              app.kubernetes.io/component: observability
+      ports:
+        - protocol: TCP
+          port: 27017
+{{- end }}

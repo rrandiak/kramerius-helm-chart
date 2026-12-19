@@ -1,0 +1,10 @@
+# Optional ingress restrictions for sensitive data stores and MCP services.
+networkPolicies:
+  # Ingress NetworkPolicies are off unless explicitly enabled.
+  enabled: false
+  # The ingress controller (or Gateway API implementation) that must reach
+  # HyperDX and the MCP endpoints. namespaceSelector must be non-empty.
+  ingressController:
+    namespaceSelector: {}
+    # Optional additional pod selector within the selected namespace(s).
+    podSelector: {}

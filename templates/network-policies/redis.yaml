@@ -1,0 +1,28 @@
+{{- if eq (include "kramerius.networkPolicies.enabled" .) "true" }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gateway-redis-ingress
+  namespace: {{ .Values.namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: gateway-redis
+      app.kubernetes.io/component: gateway
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: gateway
+              app.kubernetes.io/component: gateway
+        {{- if .Values.gateway.managementClient.enabled }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: gateway-management
+              app.kubernetes.io/component: gateway-management
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: 6379
+{{- end }}

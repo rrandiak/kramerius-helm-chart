@@ -1,0 +1,19 @@
+{{- if and (eq (include "kramerius.networkPolicies.enabled" .) "true") (eq (include "kramerius.observability.mcpEnabled" .) "true") }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mcp-clickhouse-ingress
+  namespace: {{ .Values.namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: mcp-clickhouse
+      app.kubernetes.io/component: observability
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        {{- include "kramerius.networkPolicies.ingressPeer" . | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: 8000
+{{- end }}

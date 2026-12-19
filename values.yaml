@@ -991,6 +991,18 @@ convert:
     subfolders: true
 
 # ---------------------------------------------------------------------------
+# Network policies
+# ---------------------------------------------------------------------------
+networkPolicies:
+  # Opt in to ingress restrictions for the data stores and MCP servers.
+  enabled: false
+  # Ingress controller namespace; required when policies are enabled.
+  ingressController:
+    namespaceSelector: {}
+    # Optional selector within those namespaces.
+    podSelector: {}
+
+# ---------------------------------------------------------------------------
 # Observability stack (Vector + ClickHouse + HyperDX) and OTEL settings
 # ---------------------------------------------------------------------------
 observability:
