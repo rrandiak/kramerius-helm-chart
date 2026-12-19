@@ -24,6 +24,17 @@ set -u
 
 readonly DETECTOR_DIR=${DETECTOR_DIR:-/detectors}
 failed=0
+crawler_failed=0
+
+# DNS is outside SQL. Run this once before the SQL detectors, then let its
+# bounded, forward-confirmed results decide which claims are safe to call fake.
+if [ "${VERIFY_CRAWLERS:-}" = true ]; then
+  if ! sh "$DETECTOR_DIR/crawler-verify.sh"; then
+    echo "FAILED: crawler DNS verification"
+    crawler_failed=1
+    failed=1
+  fi
+fi
 
 ch() {
   # Every query is bounded: with concurrencyPolicy Forbid, one hung query would
@@ -57,6 +68,10 @@ notify() {
 run_detector() {
   file=$1
   name=$(basename "$file" .sql)
+  if [ "$name" = fake-crawler ] && [ "$crawler_failed" -ne 0 ]; then
+    echo "SKIPPED: fake-crawler (DNS verification failed)"
+    return 0
+  fi
   query=$(cat "$file")
   current="current AS ($query)"
   previous="previous AS (SELECT entity, summary, first_seen FROM default.detections FINAL

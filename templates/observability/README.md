@@ -905,6 +905,9 @@ requires restarting the CronJob's pods so the next run reads the new value.
 | `span-fanout` | `v_span_call_rate` and `nginx_access_logs` | Exact calls per route request up by the configured percentage over the same 24 hours one week earlier. |
 | `new-exception` | `v_logs_errors` | An exception type seen in the current hour and absent from the configured lookback. |
 | `upstream-skew` | `v_upstream_balance` | A pod takes too large a fraction of requests, or gateway p95 exceeds upstream p95 by the queue threshold. |
+| `header-cohort` | `nginx_access_logs` | One header fingerprint has many IPs and ASNs, few cookies, and a narrow endpoint set. |
+| `forged-ua` | `nginx_access_logs` | A Chrome/Chromium/Edge 90+ claim has no `Sec-CH-UA` or `Sec-Fetch-Site` headers. |
+| `fake-crawler` | `nginx_access_logs`, `crawler_verifications` | A declared Googlebot or Bingbot address has reverse DNS that does not verify. DNS errors remain unknown and do not fire. |
 
 Every detector must bound each telemetry table it reads by time; optional-source
 detectors are included only when their collector pipeline is enabled. The current
@@ -946,7 +949,31 @@ queries bound latency to four matching windows, fan-out to the current and prior
 | `observability.detection.detectors.stalledProcess.enabled` | `false` | Opt-in process-state detector. Requires `databases.process.mode=cnpg`, either process database credential setting, and a ClickHouse admin user for the named-collection grant. |
 | `observability.detection.detectors.stalledProcess.noProgressMinutes` | `60` | Fires for a definition with queued PLANNED work, no recent starts, and an oldest queued process this old. |
 | `observability.detection.detectors.stalledProcess.maxRunningMinutes` | `{default: 240}` | Runtime limits by `pcp_plugin.plugin_id`, with `default` fallback. |
+| `observability.detection.detectors.headerCohort.enabled` | `true` | Enables the hourly structural crawler cohort detector. |
+| `observability.detection.detectors.headerCohort.minIps` | `200` | Minimum distinct source addresses sharing a fingerprint. |
+| `observability.detection.detectors.headerCohort.minAsns` | `3` | Minimum distinct non-empty ASN organisations. |
+| `observability.detection.detectors.headerCohort.maxCookiePct` | `1` | Maximum percent of requests carrying a cookie. |
+| `observability.detection.detectors.headerCohort.maxEndpoints` | `6` | Maximum distinct endpoints in the cohort. |
+| `observability.detection.detectors.forgedUa.enabled` | `true` | Enables the Chromium User-Agent consistency check. |
+| `observability.detection.detectors.forgedUa.minRequests` | `20` | Minimum matching requests per fingerprint in the last hour. |
+| `observability.detection.detectors.fakeCrawler.enabled` | `true` | Enables the claimed search crawler DNS check. |
+| `observability.detection.detectors.fakeCrawler.minRequests` | `1` | Minimum unverified requests per `/24` or `/48` in the last hour. |
+| `observability.detection.detectors.fakeCrawler.maxLookups` | `200` | Maximum distinct claimed crawler addresses checked each run, most requests first. |
 | `observability.detection.resources` | `50m` CPU / `128Mi` memory request; `500m` / `512Mi` limit | Resources for the detector container. |
+
+`header-cohort` uses the fingerprint in place of UA entropy. Its summary includes a sample
+User-Agent, the header names, and the most common endpoints and ASNs; inspect those before
+treating a cohort as hostile. `forged-ua` reports the same evidence for fingerprints
+claiming a modern Chromium browser without its client hints or fetch metadata.
+
+Before `fake-crawler` evaluates SQL, the existing detection CronJob checks up to
+`maxLookups` distinct claimed crawler addresses from the last hour. PTR names must end in
+the corresponding Google or Bing domain, and a forward lookup must return the original
+address. Results are stored in `default.crawler_verifications` for seven days; addresses
+checked in the preceding 24 hours are skipped. A failed or timed-out DNS lookup is stored
+with an empty PTR as unknown, so it cannot be called fake. The cluster must allow DNS
+queries from the detection pod. The detector role can insert only into this table in
+addition to `default.detections`.
 
 `span-fanout` and `new-exception` read OTEL tables created by the collector. If
 those tables do not exist yet, their SQL evaluation fails; the runner prints a

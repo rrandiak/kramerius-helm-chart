@@ -36,6 +36,15 @@ expect_failure "mcp without authToken" "observability.mcp.authToken is required"
 expect_failure "detection without a ClickHouse password" \
   "observability.detection.clickhousePassword is required" \
   "${MAXIMAL[@]}" --set observability.detection.enabled=true --set observability.detection.clickhousePassword=
+expect_failure "header cohort requires a positive IP threshold" \
+  "observability.detection.detectors.headerCohort.minIps must be greater than zero" \
+  "${MAXIMAL[@]}" --set observability.detection.enabled=true --set observability.detection.clickhousePassword=ci --set observability.detection.detectors.headerCohort.minIps=0
+expect_failure "header cohort cookie percentage is bounded" \
+  "observability.detection.detectors.headerCohort.maxCookiePct must be between 0 and 100" \
+  "${MAXIMAL[@]}" --set observability.detection.enabled=true --set observability.detection.clickhousePassword=ci --set observability.detection.detectors.headerCohort.maxCookiePct=101
+expect_failure "fake crawler lookup cap is positive" \
+  "observability.detection.detectors.fakeCrawler.maxLookups must be greater than zero" \
+  "${MAXIMAL[@]}" --set observability.detection.enabled=true --set observability.detection.clickhousePassword=ci --set observability.detection.detectors.fakeCrawler.maxLookups=0
 expect_failure "blackbox detector requires ingestion" \
   "observability.detection.detectors.blackbox.enabled requires observability.blackbox.enabled" \
   "${MAXIMAL[@]}" --set observability.detection.enabled=true --set observability.detection.clickhousePassword=ci --set observability.detection.detectors.blackbox.enabled=true

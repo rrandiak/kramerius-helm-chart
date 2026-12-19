@@ -14,6 +14,11 @@ metadata:
 data:
   detection-run.sh: |
 {{ .Files.Get "files/observability/detection-run.sh" | indent 4 }}
+  {{- $fakeCrawler := (((((.Values.observability | default dict).detection | default dict).detectors | default dict).fakeCrawler) | default dict) }}
+  {{- if ($fakeCrawler.enabled | default false) }}
+  crawler-verify.sh: |
+{{ .Files.Get "files/observability/crawler-verify.sh" | indent 4 }}
+  {{- end }}
   {{- range $key, $definition := $files }}
   {{- $cfg := (index $detectors $key) | default dict }}
   {{- if and ($cfg.enabled | default false) (eq (include "kramerius.observability.detectionSourceEnabled" (dict "root" $ "key" $key)) "true") }}

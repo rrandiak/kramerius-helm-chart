@@ -155,6 +155,39 @@ entry here; templates do not need a second list to drift out of sync.
 {{- if and ($det.enabled | default false) (le (float64 ($det.latencyFactor | default 2)) 0.0) -}}
 {{- fail "observability.detection.detectors.blackbox.latencyFactor must be greater than zero" -}}
 {{- end -}}
+{{- $detectors := (($o.detection | default dict).detectors | default dict) -}}
+{{- $cohort := ($detectors.headerCohort | default dict) -}}
+{{- if ($cohort.enabled | default false) -}}
+  {{- $cookiePct := 101.0 -}}
+  {{- if hasKey $cohort "maxCookiePct" -}}
+    {{- $cookiePct = float64 (index $cohort "maxCookiePct") -}}
+  {{- end -}}
+  {{- if le (int ($cohort.minIps | default 0)) 0 -}}
+    {{- fail "observability.detection.detectors.headerCohort.minIps must be greater than zero" -}}
+  {{- end -}}
+  {{- if le (int ($cohort.minAsns | default 0)) 0 -}}
+    {{- fail "observability.detection.detectors.headerCohort.minAsns must be greater than zero" -}}
+  {{- end -}}
+  {{- if or (lt $cookiePct 0.0) (gt $cookiePct 100.0) -}}
+    {{- fail "observability.detection.detectors.headerCohort.maxCookiePct must be between 0 and 100" -}}
+  {{- end -}}
+  {{- if le (int ($cohort.maxEndpoints | default 0)) 0 -}}
+    {{- fail "observability.detection.detectors.headerCohort.maxEndpoints must be greater than zero" -}}
+  {{- end -}}
+{{- end -}}
+{{- $forged := ($detectors.forgedUa | default dict) -}}
+{{- if and ($forged.enabled | default false) (le (int ($forged.minRequests | default 0)) 0) -}}
+  {{- fail "observability.detection.detectors.forgedUa.minRequests must be greater than zero" -}}
+{{- end -}}
+{{- $fake := ($detectors.fakeCrawler | default dict) -}}
+{{- if ($fake.enabled | default false) -}}
+  {{- if le (int ($fake.minRequests | default 0)) 0 -}}
+    {{- fail "observability.detection.detectors.fakeCrawler.minRequests must be greater than zero" -}}
+  {{- end -}}
+  {{- if le (int ($fake.maxLookups | default 0)) 0 -}}
+    {{- fail "observability.detection.detectors.fakeCrawler.maxLookups must be greater than zero" -}}
+  {{- end -}}
+{{- end -}}
 {{- dict
   "errorBudgetBurn" (dict "file" "error-budget-burn" "params" (dict "slo_target" "sloTarget" "burn_rate_1h" "burnRate1h" "burn_rate_6h" "burnRate6h" "min_requests" "minRequests"))
   "clickhouseGrowth" (dict "file" "clickhouse-growth" "params" (dict "min_free_pct" "minFreePct" "max_table_gib" "maxTableGiB"))
@@ -164,6 +197,9 @@ entry here; templates do not need a second list to drift out of sync.
   "newException" (dict "file" "new-exception" "params" (dict "lookback_days" "lookbackDays"))
   "upstreamSkew" (dict "file" "upstream-skew" "params" (dict "share_factor" "shareFactor" "queue_ms" "queueMs"))
   "stalledProcess" (dict "file" "stalled-process" "params" (dict "no_progress_minutes" "noProgressMinutes" "max_running_minutes" "maxRunningMinutes"))
+  "headerCohort" (dict "file" "header-cohort" "params" (dict "min_ips" "minIps" "min_asns" "minAsns" "max_cookie_pct" "maxCookiePct" "max_endpoints" "maxEndpoints"))
+  "forgedUa" (dict "file" "forged-ua" "params" (dict "forged_ua_min_requests" "minRequests"))
+  "fakeCrawler" (dict "file" "fake-crawler" "params" (dict "fake_crawler_min_requests" "minRequests"))
   | toJson -}}
 {{- end }}
 
@@ -193,6 +229,10 @@ source tables, so an otherwise healthy scheduled run is not marked failed.
 {{- $detectors := ($d.detectors | default dict) -}}
 {{- $rendered := dict "runner" (.Files.Get "files/observability/detection-run.sh") -}}
 {{- $_ := set $rendered "detectors" $detectors -}}
+{{- $fakeCrawler := ($detectors.fakeCrawler | default dict) -}}
+{{- if ($fakeCrawler.enabled | default false) -}}
+  {{- $_ := set $rendered "crawler-verifier" (.Files.Get "files/observability/crawler-verify.sh") -}}
+{{- end -}}
 {{- range $key, $definition := $files -}}
   {{- $cfg := (index $detectors $key) | default dict -}}
   {{- if and ($cfg.enabled | default false) (eq (include "kramerius.observability.detectionSourceEnabled" (dict "root" $ "key" $key)) "true") -}}
@@ -212,8 +252,8 @@ read-only users (mcp, detector) from clickhouse-maintenance.
 
 {{/*
 Role for the detection CronJob's `detector` user: reads telemetry and disk usage,
-writes only its own state table. Same create-then-ALTER idempotency as the mcp
-access below; the user is created by clickhouse-maintenance.sh.
+writes only its state table and the DNS verification cache. Same create-then-ALTER
+idempotency as the mcp access below; the user is created by clickhouse-maintenance.sh.
 */}}
 {{- define "kramerius.observability.clickhouseDetectionAccessSql" -}}
 CREATE ROLE IF NOT EXISTS detector_reader;
@@ -226,6 +266,7 @@ GRANT NAMED COLLECTION ON process_manager TO detector_reader;
 GRANT CREATE TEMPORARY TABLE ON *.* TO detector_reader;
 GRANT POSTGRES ON *.* TO detector_reader;
 {{- end }}
+GRANT INSERT ON default.crawler_verifications TO detector_reader;
 {{- end }}
 
 {{- define "kramerius.observability.mcpEnabled" -}}
@@ -542,6 +583,18 @@ CREATE TABLE IF NOT EXISTS default.detections
 ENGINE = ReplacingMergeTree(evaluated_at)
 ORDER BY (detector, entity);
 
+CREATE TABLE IF NOT EXISTS default.crawler_verifications
+(
+    ip         String COMMENT 'Claimed crawler client address checked by the detection pre-step.',
+    claimed    LowCardinality(String) COMMENT 'googlebot or bingbot, derived from the claimed User-Agent.',
+    verified   Bool COMMENT 'True only when forward-confirmed reverse DNS matched the address.',
+    ptr        String COMMENT 'PTR name; NXDOMAIN means no PTR; empty means DNS was unknown, not a verified fake.',
+    checked_at DateTime64(3) COMMENT 'Time of the DNS check; unknown outcomes are retried after 24 hours.'
+)
+ENGINE = ReplacingMergeTree(checked_at)
+ORDER BY (ip, claimed)
+TTL toDateTime(checked_at) + INTERVAL 7 DAY;
+
 {{ end -}}
 -- Notes the MCP client should read before writing queries. Kept as a table so
 -- it is discoverable through list_tables / a plain SELECT.
@@ -565,6 +618,7 @@ INSERT INTO default.schema_notes (topic, note) VALUES
     ('actor',           'nginx_access_logs.actor is the gateway rate-limit profile, not a logged-in user. There is no per-user identity in this database.'),
     ('retention',       'access logs {{ $accessTtl }}d, traces {{ include "kramerius.observability.retentionDays" (dict "root" $root "signal" "traces") }}d, logs {{ include "kramerius.observability.retentionDays" (dict "root" $root "signal" "logs") }}d, metrics {{ include "kramerius.observability.retentionDays" (dict "root" $root "signal" "metrics") }}d. Queries reaching further back return nothing rather than an error.'),
     ('bots',            'Botnets rotate IPs and User-Agents but not their HTTP library: group nginx_access_logs by hdr_fp (or start from v_header_cohorts_1h) and look for fingerprints with many remote_addr, many organization (ASN) values, no cookie, no Sec-Fetch-* and a narrow set of endpoints. A Chrome User-Agent with an empty http_sec_ch_ua is a forged UA.'),
+    ('crawler-verification', 'fake-crawler checks a claimed Googlebot/Bingbot address with PTR plus forward DNS. Empty crawler_verifications.ptr means lookup outcome unknown; never treat it as a fake.'),
     ('anonymization',  'After the configured anonymization window, use uniq(remote_net) and hdr_fp to count clients; remote_addr, rl_client and http_x_forwarded_for are reset to defaults.'),
     ('system-tables',   'system.query_log (14d) and system.parts are readable and useful for checking the cost of your own queries and total disk usage.'),
     ('deploys',         'To ask "did this start with a deploy?", compare the event time in default.v_deploys with the incident window; use v_release_compare to compare telemetry split by service.version.');

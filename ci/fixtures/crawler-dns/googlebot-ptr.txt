@@ -1,0 +1,5 @@
+Server:         10.96.0.10
+Address:        10.96.0.10:53
+
+Name:   crawl.googlebot.com
+Address: 192.0.2.10

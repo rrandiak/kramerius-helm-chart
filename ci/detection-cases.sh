@@ -30,6 +30,17 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$RUN_DIR/record"
+failed=0
+expect() {
+  local description="$1" expected="$2" actual="$3"
+  if [[ "$actual" == "$expected" ]]; then
+    echo "ok   $description"
+  else
+    echo "FAIL $description: expected '$expected', got '$actual'"
+    failed=1
+  fi
+}
+
 render_sources() {
   local output="$1" logs_enabled="$2"
   helm template kramerius "$CHART_ROOT" \
@@ -89,18 +100,19 @@ helm template kramerius "$CHART_ROOT" \
   --set-json observability.detection.detectors.stalledProcess.maxRunningMinutes='{"default":5,"slow-import":5,"quick-check":30,"idle-reindex":240}' \
   >"$RUN_DIR/rendered.yaml"
 python3 "$CHART_ROOT/ci/manifests.py" extract "$RUN_DIR/rendered.yaml" "$RUN_DIR/config" \
-  'clickhouse-maintenance.sh' 'process-db-grants.sh' '*.sql' 'detection-run.sh' 'error-budget-burn.sql' 'clickhouse-growth.sql' 'blackbox.sql' 'stalled-process.sql'
+  'clickhouse-maintenance.sh' 'process-db-grants.sh' '*.sql' 'detection-run.sh' 'error-budget-burn.sql' 'clickhouse-growth.sql' 'blackbox.sql' 'stalled-process.sql' 'crawler-verify.sh'
 readonly SQL_DIR="$RUN_DIR/config/clickhouse-maintenance"
 readonly DETECTORS_DIR="$RUN_DIR/detector-tests"
 readonly MARKER_DIR="$RUN_DIR/config/deploy-marker"
 mkdir -p "$DETECTORS_DIR"
-cp "$RUN_DIR/config/detection/detection-run.sh" "$DETECTORS_DIR/"
+cp "$RUN_DIR/config/detection/detection-run.sh" "$RUN_DIR/config/detection/crawler-verify.sh" "$DETECTORS_DIR/"
 # Every rendered detector, as the CronJob gets them; cases that need only one
 # pass a DETECTOR_FILTER to run_runner.
 cp "$RUN_DIR"/config/detection/*.sql "$DETECTORS_DIR/"
 test -s "$SQL_DIR/clickhouse-maintenance.sh"
 test -s "$SQL_DIR/process-db-grants.sh"
 test -s "$DETECTORS_DIR/detection-run.sh"
+test -s "$DETECTORS_DIR/crawler-verify.sh"
 if [[ -s "$DETECTORS_DIR/span-fanout.sql" ]]; then
   echo "ok   enabled spanmetrics pipeline renders span-fanout.sql"
 else
@@ -109,6 +121,53 @@ else
 fi
 test -s "$DETECTORS_DIR/stalled-process.sql"
 test -s "$MARKER_DIR/deploy-marker.sql"
+
+# Exercise nslookup output parsing without relying on public DNS. These are
+# recorded resolver responses: forward-confirmed Googlebot, wrong PTR suffix,
+# and a lookup failure that must be stored as unknown.
+mkdir -p "$RUN_DIR/dns-bin"
+cat >"$RUN_DIR/dns-bin/clickhouse" <<'SH'
+#!/bin/sh
+want_query=false
+for arg in "$@"; do
+  if [ "$want_query" = true ]; then
+    printf '%s\n' "$arg" >"$DNS_QUERY"
+    printf '192.0.2.10\tgooglebot\n192.0.2.11\tgooglebot\n192.0.2.12\tgooglebot\n192.0.2.13\tgooglebot\n'
+    exit 0
+  fi
+  case "$arg" in
+    --query) want_query=true ;;
+    --queries-file=*) cp "${arg#*=}" "$DNS_INSERTS"; exit 0 ;;
+  esac
+done
+exit 2
+SH
+cat >"$RUN_DIR/dns-bin/nslookup" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = -type=PTR ]; then
+  case "$2" in
+    192.0.2.10) cat "$DNS_FIXTURES/googlebot-ptr.txt" ;;
+    192.0.2.11) cat "$DNS_FIXTURES/fake-ptr.txt" ;;
+    192.0.2.13) cat "$DNS_FIXTURES/nxdomain-ptr.txt"; exit 1 ;;
+    *) exit 1 ;;
+  esac
+else
+  case "$1" in
+    crawl.googlebot.com) cat "$DNS_FIXTURES/googlebot-forward.txt" ;;
+    *) exit 1 ;;
+  esac
+fi
+SH
+chmod +x "$RUN_DIR/dns-bin/clickhouse" "$RUN_DIR/dns-bin/nslookup"
+DNS_FIXTURES="$CHART_ROOT/ci/fixtures/crawler-dns" DNS_INSERTS="$RUN_DIR/dns-inserts.sql" \
+  DNS_QUERY="$RUN_DIR/dns-query.log" \
+  CH_HOST=unused MAX_CRAWLER_LOOKUPS=4 PATH="$RUN_DIR/dns-bin:$PATH" \
+  sh "$DETECTORS_DIR/crawler-verify.sh" >"$RUN_DIR/dns.log"
+expect "DNS pre-step records forward-confirmed Googlebot" yes "$(grep -Fq "'192.0.2.10', 'googlebot', true, 'crawl.googlebot.com'" "$RUN_DIR/dns-inserts.sql" && echo yes || echo no)"
+expect "DNS pre-step records wrong PTR as unverified" yes "$(grep -Fq "'192.0.2.11', 'googlebot', false, 'unrelated.example.net'" "$RUN_DIR/dns-inserts.sql" && echo yes || echo no)"
+expect "DNS pre-step records timeout as unknown, not fake" yes "$(grep -Fq "'192.0.2.12', 'googlebot', false, ''" "$RUN_DIR/dns-inserts.sql" && echo yes || echo no)"
+expect "DNS pre-step treats definitive no-PTR as unverified" yes "$(grep -Fq "'192.0.2.13', 'googlebot', false, 'nxdomain'" "$RUN_DIR/dns-inserts.sql" && echo yes || echo no)"
+expect "DNS candidate query skips the preceding 24 hours" yes "$(grep -Fq 'INTERVAL 24 HOUR' "$RUN_DIR/dns-query.log" 2>/dev/null && echo yes || echo no)"
 
 "$DOCKER" network create "$NETWORK" >/dev/null
 "$DOCKER" run -d --name "$WEBHOOK" --network "$NETWORK" \
@@ -166,7 +225,7 @@ run_runner() {
     -e CH_HOST=localhost -e CLICKHOUSE_USER=detector \
     -e CLICKHOUSE_PASSWORD="$DETECTOR_PASSWORD" -e WEBHOOK_URL="$webhook" \
     -e DETECTOR_FILTER="$filter" \
-    -e DETECTOR_PARAMS="--param_slo_target=$SLO_TARGET --param_burn_rate_1h=$BURN_RATE --param_burn_rate_6h=$BURN_RATE --param_min_requests=1 --param_factor=2 --param_sustained_buckets=3 --param_week_over_week_pct=50 --param_min_calls=1 --param_lookback_days=14 --param_share_factor=1.5 --param_queue_ms=10 --param_sustained_minutes=1 --param_latency_factor=2 --param_no_progress_minutes=60 --param_max_running_minutes={\"default\":5,\"slow-import\":5,\"quick-check\":30,\"idle-reindex\":240}" \
+    -e DETECTOR_PARAMS="--param_slo_target=$SLO_TARGET --param_burn_rate_1h=$BURN_RATE --param_burn_rate_6h=$BURN_RATE --param_min_requests=1 --param_factor=2 --param_sustained_buckets=3 --param_week_over_week_pct=50 --param_min_calls=1 --param_lookback_days=14 --param_share_factor=1.5 --param_queue_ms=10 --param_sustained_minutes=1 --param_latency_factor=2 --param_no_progress_minutes=60 --param_max_running_minutes={\"default\":5,\"slow-import\":5,\"quick-check\":30,\"idle-reindex\":240} --param_min_ips=200 --param_min_asns=3 --param_max_cookie_pct=1 --param_max_endpoints=6 --param_forged_ua_min_requests=20 --param_fake_crawler_min_requests=1" \
     "$CONTAINER" sh /detectors/detection-run.sh
 }
 call_count() {
@@ -176,17 +235,6 @@ call_count() {
     echo 0
   fi
 }
-expect() {
-  local description="$1" expected="$2" actual="$3"
-  if [[ "$actual" == "$expected" ]]; then
-    echo "ok   $description"
-  else
-    echo "FAIL $description: expected '$expected', got '$actual'"
-    failed=1
-  fi
-}
-
-failed=0
 for _ in $(seq 60); do
   as_admin --query "SELECT 1" >/dev/null 2>&1 && break
   sleep 1
@@ -197,7 +245,7 @@ maintenance_rc=0
 run_maintenance >"$RUN_DIR/maintenance.log" 2>&1 || maintenance_rc=$?
 expect "maintenance creates schema and detector user" 0 "$maintenance_rc"
 if [[ "$maintenance_rc" -ne 0 ]]; then
-  tail -20 "$RUN_DIR/maintenance.log" >&2
+  tail -40 "$RUN_DIR/maintenance.log" >&2
   exit 1
 fi
 as_admin --query "$(cat "$MARKER_DIR/deploy-marker.sql")"
@@ -312,5 +360,25 @@ expect "upstream skew reports pod and queue entities" 2 "$(as_admin --query "SEL
 as_admin --query "INSERT INTO default.nginx_access_logs (timestamp, remote_addr, request_method, request_uri, path, endpoint, status, body_bytes_sent, response_time_ms, upstream_response_time_ms, upstream_addr, http_referer, http_user_agent) SELECT now64(3), concat('198.51.100.', toString(number+1)), 'GET', '/', '/', '/image', 200, 5000000, 8000, 100, 'pod-b:8080', '', 'ci' FROM numbers(100)"
 run_runner "" upstream-skew >"$RUN_DIR/upstream-skew-large.log"
 expect "upstream skew ignores the send time of large responses" 0 "$(as_admin --query "SELECT count() FROM default.detections FINAL WHERE detector='upstream-skew' AND state='firing' AND entity='queue:pod-b:8080'")"
+
+# One high-diversity header cohort, plus ordinary browser fingerprints with
+# cookies and broad endpoint coverage.
+as_admin --query "INSERT INTO default.nginx_access_logs (timestamp, remote_addr, organization, endpoint, hdr_fp, has_cookie, http_user_agent, header_names) SELECT now64(3), concat('198.51.', toString(intDiv(number,256)), '.', toString(modulo(number,256))), concat('ASN-', toString(modulo(number,40))), arrayElement(['/search','/items','/image'], modulo(number,3)+1), 'fleet-fp', false, 'crawler/1.0', 'accept,accept-encoding,accept-language' FROM numbers(300)"
+as_admin --query "INSERT INTO default.nginx_access_logs (timestamp, remote_addr, organization, endpoint, hdr_fp, has_cookie, http_user_agent, header_names) SELECT now64(3), concat('203.0.113.', toString(number+1)), 'Browser ISP', concat('/endpoint-', toString(number)), concat('browser-', toString(number)), true, 'Mozilla/5.0 Chrome/136.0.0.0 Safari/537.36', 'accept,accept-encoding,accept-language,sec-fetch-site' FROM numbers(30)"
+run_runner "" header-cohort >"$RUN_DIR/header-cohort.log"
+expect "header cohort finds the 300-IP 40-ASN fingerprint" 1 "$(as_admin --query "SELECT count() FROM default.detections FINAL WHERE detector='header-cohort' AND state='firing'")"
+expect "cookie-bearing browser fingerprints do not fire" fleet-fp "$(as_admin --query "SELECT entity FROM default.detections FINAL WHERE detector='header-cohort' AND state='firing'")"
+
+as_admin --query "INSERT INTO default.nginx_access_logs (timestamp, remote_addr, endpoint, hdr_fp, http_user_agent, http_sec_ch_ua, http_sec_fetch_site, header_names) SELECT now64(3), '192.0.2.21', '/search', 'forged-positive', 'Mozilla/5.0 Chrome/120.0.0.0 Safari/537.36', '', '', 'accept,accept-language' FROM numbers(20)"
+as_admin --query "INSERT INTO default.nginx_access_logs (timestamp, remote_addr, endpoint, hdr_fp, http_user_agent, http_sec_ch_ua, http_sec_fetch_site, header_names) SELECT now64(3), '192.0.2.22', '/search', 'forged-negative', 'Mozilla/5.0 Chrome/120.0.0.0 Safari/537.36', 'Chromium;v=120', 'same-origin', 'accept,sec-ch-ua,sec-fetch-site' FROM numbers(30)"
+run_runner "" forged-ua >"$RUN_DIR/forged-ua.log"
+expect "forged Chrome fingerprint without client hints fires" 1 "$(as_admin --query "SELECT count() FROM default.detections FINAL WHERE detector='forged-ua' AND state='firing'")"
+expect "genuine Chromium headers stay below detector output" forged-positive "$(as_admin --query "SELECT entity FROM default.detections FINAL WHERE detector='forged-ua' AND state='firing'")"
+
+as_admin --query "INSERT INTO default.crawler_verifications VALUES ('203.0.113.1','googlebot',true,'crawl.googlebot.com',now64(3)), ('198.51.100.2','googlebot',false,'spoof.example.net',now64(3)), ('192.0.2.3','bingbot',false,'',now64(3))"
+as_admin --query "INSERT INTO default.nginx_access_logs (timestamp, remote_addr, endpoint, ua_class, http_user_agent) VALUES (now64(3),'203.0.113.1','/search','search-bot','Googlebot/2.1'), (now64(3),'198.51.100.2','/search','search-bot','Googlebot/2.1'), (now64(3),'192.0.2.3','/search','search-bot','Bingbot/2.0')"
+run_runner "" fake-crawler >"$RUN_DIR/fake-crawler.log"
+expect "unverified PTR fires while verified and unknown claims do not" 1 "$(as_admin --query "SELECT count() FROM default.detections FINAL WHERE detector='fake-crawler' AND state='firing'")"
+expect "fake crawler is grouped by remote network" 198.51.100.0/24 "$(as_admin --query "SELECT entity FROM default.detections FINAL WHERE detector='fake-crawler' AND state='firing'")"
 
 exit "$failed"

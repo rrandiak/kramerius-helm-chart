@@ -1,0 +1,4 @@
+Server:         10.96.0.10
+Address:        10.96.0.10:53
+
+** server can't find 13.2.0.192.in-addr.arpa: NXDOMAIN

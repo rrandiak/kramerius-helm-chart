@@ -1283,6 +1283,22 @@ observability:
         noProgressMinutes: 60
         maxRunningMinutes:
           default: 240
+      # Header fingerprints matching a distributed crawler cohort.
+      headerCohort:
+        enabled: true   # Enables the structural header cohort detector.
+        minIps: 200     # Distinct addresses sharing a fingerprint.
+        minAsns: 3      # Distinct non-empty ASN organisations.
+        maxCookiePct: 1 # Maximum share of requests with cookies, in percent.
+        maxEndpoints: 6 # Maximum distinct endpoints in the hour.
+      # Chrome-family User-Agent without modern Chromium client hints.
+      forgedUa:
+        enabled: true      # Enables the forged Chromium User-Agent detector.
+        minRequests: 20    # Matching requests per fingerprint in one hour.
+      # Claimed search crawlers checked with forward-confirmed reverse DNS.
+      fakeCrawler:
+        enabled: true       # Enables the crawler DNS pre-step and detector.
+        minRequests: 1      # Unverified requests per remote network in one hour.
+        maxLookups: 200     # Distinct claimed addresses checked per run.
     resources:
       requests:
         cpu: "50m"

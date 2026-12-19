@@ -2,6 +2,7 @@
 {{- $o := (.Values.observability | default dict) }}
 {{- $d := ($o.detection | default dict) }}
 {{- $detectors := ($d.detectors | default dict) }}
+{{- $fakeCrawler := ($detectors.fakeCrawler | default dict) }}
 {{- $files := include "kramerius.observability.detectionFiles" . | fromJson -}}
 {{- $params := list -}}
 {{- $stalled := ($detectors.stalledProcess | default dict) -}}
@@ -88,6 +89,12 @@ spec:
                       optional: true
                 - name: DETECTOR_PARAMS
                   value: {{ join " " $params | quote }}
+                {{- if ($fakeCrawler.enabled | default false) }}
+                - name: VERIFY_CRAWLERS
+                  value: "true"
+                - name: MAX_CRAWLER_LOOKUPS
+                  value: {{ $fakeCrawler.maxLookups | default 200 | quote }}
+                {{- end }}
               resources:
                 {{- toYaml $resources | nindent 16 }}
               securityContext:

@@ -292,6 +292,29 @@ observability:
         noProgressMinutes: 60
         maxRunningMinutes:
           default: 240
+      # Header fingerprints matching the validated distributed-crawler shape.
+      headerCohort:
+        enabled: true
+        # Minimum distinct source addresses sharing one fingerprint.
+        minIps: 200
+        # Minimum distinct, non-empty ASN organisations.
+        minAsns: 3
+        # Maximum percent of requests with any cookie.
+        maxCookiePct: 1
+        # Maximum distinct endpoints in the hour.
+        maxEndpoints: 6
+      # A Chromium-family UA without the client hints modern browsers send.
+      forgedUa:
+        enabled: true
+        # Minimum matching requests for a fingerprint in one hour.
+        minRequests: 20
+      # Claimed Googlebot/Bingbot addresses without forward-confirmed reverse DNS.
+      fakeCrawler:
+        enabled: true
+        # Minimum unverified claimed-crawler requests in one hour.
+        minRequests: 1
+        # Maximum distinct claimed crawler addresses checked per run.
+        maxLookups: 200
     # Small client-only CronJob; it runs the ClickHouse CLI and wget.
     resources:
       requests:
