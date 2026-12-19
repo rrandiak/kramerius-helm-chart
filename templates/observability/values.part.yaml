@@ -228,6 +228,14 @@ observability:
         enabled: true
         minFreePct: 15
         maxTableGiB: 50
+    # Small client-only CronJob; it runs the ClickHouse CLI and wget.
+    resources:
+      requests:
+        cpu: "50m"
+        memory: "128Mi"
+      limits:
+        cpu: "500m"
+        memory: "512Mi"
 
   hyperdx:
     image:

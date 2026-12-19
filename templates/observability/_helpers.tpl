@@ -83,6 +83,33 @@ chart renders its own. Keys: clickhouse-password, webhook-url (optional).
 {{- end }}
 
 {{/*
+Map the values-facing detector names to the stable filenames consumed by the
+runner. Adding a detector means adding its values block and SQL file, then one
+entry here; templates do not need a second list to drift out of sync.
+*/}}
+{{- define "kramerius.observability.detectionFiles" -}}
+{{- dict
+  "errorBudgetBurn" (dict "file" "error-budget-burn" "params" (dict "slo_target" "sloTarget" "burn_rate_1h" "burnRate1h" "burn_rate_6h" "burnRate6h" "min_requests" "minRequests"))
+  "clickhouseGrowth" (dict "file" "clickhouse-growth" "params" (dict "min_free_pct" "minFreePct" "max_table_gib" "maxTableGiB"))
+  | toJson -}}
+{{- end }}
+
+{{- define "kramerius.observability.detectionChecksum" -}}
+{{- $files := include "kramerius.observability.detectionFiles" . | fromJson -}}
+{{- $d := ((.Values.observability | default dict).detection | default dict) -}}
+{{- $detectors := ($d.detectors | default dict) -}}
+{{- $rendered := dict "runner" (.Files.Get "files/observability/detection-run.sh") -}}
+{{- $_ := set $rendered "detectors" $detectors -}}
+{{- range $key, $definition := $files -}}
+  {{- $cfg := (index $detectors $key) | default dict -}}
+  {{- if ($cfg.enabled | default false) -}}
+    {{- $_ := set $rendered (printf "%s.sql" $definition.file) ($.Files.Get (printf "files/observability/detection/%s.sql" $definition.file)) -}}
+  {{- end -}}
+{{- end -}}
+{{- mustToJson $rendered | sha256sum -}}
+{{- end }}
+
+{{/*
 SQL-driven access management on the ClickHouse server, needed to create the
 read-only users (mcp, detector) from clickhouse-maintenance.
 */}}

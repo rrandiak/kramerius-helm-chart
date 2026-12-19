@@ -39,8 +39,9 @@ notify() {
   fi
 
   payload=$(mktemp)
-  clickhouse client --host="$CH_HOST" --param_text="$text" \
-    --query "SELECT {text:String} AS text FORMAT JSONEachRow" >"$payload" || return 1
+  text_b64=$(printf '%s' "$text" | base64 | tr -d '\n')
+  clickhouse client --host="$CH_HOST" --param_text="$text_b64" \
+    --query "SELECT base64Decode({text:String}) AS text FORMAT JSONEachRow" >"$payload" || return 1
   wget -q -O /dev/null --header "Content-Type: application/json" \
     --post-file "$payload" "$WEBHOOK_URL"
   rc=$?
@@ -67,12 +68,15 @@ run_detector() {
     WHERE entity NOT IN (SELECT entity FROM current)
     FORMAT TSVRaw") || return 1
 
-  ch --param_detector="$name" --param_query="$query" --query "
+  # SQL parameters are parsed as ClickHouse expressions, not literal strings.
+  # Base64 keeps comments, quotes and newlines in the stored query unambiguous.
+  query_b64=$(printf '%s' "$query" | base64 | tr -d '\n')
+  ch --param_detector="$name" --param_query="$query_b64" --query "
     INSERT INTO default.detections
       (detector, entity, state, severity, summary, value, threshold, first_seen, evaluated_at, query)
     WITH $current, $previous
     SELECT c.detector, c.entity, 'firing', c.severity, c.summary, c.value, c.threshold,
-           if(p.entity = '', now64(3), p.first_seen), now64(3), {query:String}
+           if(p.entity = '', now64(3), p.first_seen), now64(3), base64Decode({query:String})
     FROM current AS c LEFT JOIN previous AS p ON c.entity = p.entity" || return 1
 
   ch --param_detector="$name" --query "

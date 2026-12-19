@@ -1,0 +1,93 @@
+{{- if eq (include "kramerius.observability.detectionEnabled" .) "true" }}
+{{- $o := (.Values.observability | default dict) }}
+{{- $d := ($o.detection | default dict) }}
+{{- $detectors := ($d.detectors | default dict) }}
+{{- $files := include "kramerius.observability.detectionFiles" . | fromJson -}}
+{{- $params := list -}}
+{{- range $key, $definition := $files -}}
+  {{- $cfg := (index $detectors $key) | default dict -}}
+  {{- if ($cfg.enabled | default false) -}}
+    {{- range $param, $valueKey := $definition.params -}}
+      {{- $params = append $params (printf "--param_%s=%v" $param (index $cfg $valueKey)) -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- $c := ($o.clickhouse | default dict) }}
+{{- $image := ($c.image | default dict) }}
+{{- $resources := ($d.resources | default dict) }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: detection
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "kramerius.labels" . | nindent 4 }}
+    app.kubernetes.io/name: detection
+    app.kubernetes.io/component: observability
+spec:
+  schedule: {{ ($d.schedule | default "*/5 * * * *") | quote }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          annotations:
+            checksum/detection-config: {{ include "kramerius.observability.detectionChecksum" . | quote }}
+        spec:
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 101
+            runAsGroup: 101
+            fsGroup: 101
+          {{- if ($image.pullSecret | default "") }}
+          imagePullSecrets:
+            - name: {{ $image.pullSecret | quote }}
+          {{- end }}
+          containers:
+            - name: detection
+              image: {{ default "clickhouse/clickhouse-server" $image.repository }}:{{ default "25.4-alpine" $image.tag }}
+              imagePullPolicy: {{ default "IfNotPresent" $image.pullPolicy }}
+              command: ["/bin/sh", "/detectors/detection-run.sh"]
+              env:
+                - name: CH_HOST
+                  value: {{ include "kramerius.observability.clickhouseName" . | quote }}
+                - name: CLICKHOUSE_USER
+                  value: detector
+                - name: CLICKHOUSE_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "kramerius.observability.detectionSecretName" . }}
+                      key: clickhouse-password
+                - name: WEBHOOK_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "kramerius.observability.detectionSecretName" . }}
+                      key: webhook-url
+                      optional: true
+                - name: DETECTOR_PARAMS
+                  value: {{ join " " $params | quote }}
+              resources:
+                {{- toYaml $resources | nindent 16 }}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              volumeMounts:
+                - name: detectors
+                  mountPath: /detectors
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: detectors
+              configMap:
+                name: detection
+                defaultMode: 0444
+            - name: tmp
+              emptyDir: {}
+{{- end }}

@@ -57,11 +57,17 @@ The gateway propagates a `traceparent` built from `$request_id`, so
 | Service | `otel-collector` | ClusterIP OTLP gRPC (4317), when collector enabled |
 | Service | `mcp-clickhouse` | ClusterIP port 8000, when MCP enabled |
 | Secret | `mcp-clickhouse` | Bearer token + read-only ClickHouse password |
+| Secret | `detection` | Detector ClickHouse password and optional webhook URL, when detection is enabled without an existing Secret |
+| Secret | `detection` | Detector ClickHouse password and optional webhook URL, when detection is enabled without an existing Secret |
 | PersistentVolumeClaim | `clickhouse-data` | Analytics event storage |
 | Job (hook) | `clickhouse-maintenance` | Every install and upgrade, idempotent: schema, column comments, curated views, `mcp_reader` role and `mcp` user, per-signal retention. See [ClickHouse maintenance job](#clickhouse-maintenance-job) |
 | ConfigMap | `clickhouse-maintenance` | The SQL files and `clickhouse-maintenance.sh` the Job runs |
 | Job | `geoip-init` | Hook (post-install only): downloads both MMDB files on first deploy |
 | CronJob | `geoip-updater` | Monthly refresh of MMDB files (default: 5th at 04:00) |
+| CronJob | `detection` | Evaluates enabled SQL detectors on the configured schedule |
+| ConfigMap | `detection` | Runner and SQL files for enabled detectors |
+| CronJob | `detection` | Evaluates enabled SQL detectors on the configured schedule |
+| ConfigMap | `detection` | Runner and SQL files for enabled detectors |
 
 ## PVCs / Volumes
 
@@ -744,6 +750,64 @@ behind the same way, so the same query finds those too.
 
 Keep `query_log` and `part_log` unless disk is critical — they are the only record of
 what the instance has actually been doing.
+
+## Detection
+
+When `observability.detection.enabled=true`, a CronJob runs each enabled SQL
+detector on the configured schedule. The detector account can read telemetry and
+write only `default.detections`; each notification includes the SQL that found
+the condition. The runner sends messages only for `ok → firing` and
+`firing → ok` transitions, so a continuing fault does not repeat every run.
+
+### Roll out dry first
+
+Keep `webhookUrl` empty for the first week. Evaluations still update
+`default.detections`, while transitions are logged as `dry-run`; tune the
+thresholds against those results before adding a Slack incoming webhook. A
+webhook URL is a credential: store it in `observability.detection.existingSecret`
+under `webhook-url`, or set `webhookUrl` and let the chart create the Secret.
+The Secret also needs `clickhouse-password`; alternatively provide that value
+directly through `clickhousePassword`. Rotating an externally managed Secret
+requires restarting the CronJob's pods so the next run reads the new value.
+
+| Value | Default | Description |
+|---|---:|---|
+| `observability.detection.enabled` | `false` | Enables the Secret, ConfigMap, and CronJob; also makes the maintenance Job create the detector user and `default.detections`. |
+| `observability.detection.schedule` | `*/5 * * * *` | Cron schedule for evaluations. |
+| `observability.detection.clickhousePassword` | `""` | Required detector user password unless `existingSecret` is set. |
+| `observability.detection.webhookUrl` | `""` | Incoming webhook target; empty selects dry-run logging. |
+| `observability.detection.existingSecret` | `""` | Existing Secret name, with `clickhouse-password` and optional `webhook-url` keys. |
+| `observability.detection.detectors.errorBudgetBurn.enabled` | `true` | Evaluates 1 h and 6 h endpoint error budget burn together. |
+| `observability.detection.detectors.errorBudgetBurn.sloTarget` | `0.995` | Availability SLO used to calculate the error budget. |
+| `observability.detection.detectors.errorBudgetBurn.burnRate1h` | `14.4` | Minimum 1 h burn rate. |
+| `observability.detection.detectors.errorBudgetBurn.burnRate6h` | `6` | Minimum 6 h burn rate. |
+| `observability.detection.detectors.errorBudgetBurn.minRequests` | `100` | Minimum endpoint requests in the last hour. |
+| `observability.detection.detectors.clickhouseGrowth.enabled` | `true` | Evaluates ClickHouse disk free space and table size. |
+| `observability.detection.detectors.clickhouseGrowth.minFreePct` | `15` | Fires below this disk free-space percentage. |
+| `observability.detection.detectors.clickhouseGrowth.maxTableGiB` | `50` | Fires above this individual table size in GiB. |
+| `observability.detection.resources` | `50m` CPU / `128Mi` memory request; `500m` / `512Mi` limit | Resources for the detector container. |
+
+Read the current state and the query behind it with:
+
+```sql
+SELECT detector, entity, state, severity, summary, value, threshold,
+       first_seen, evaluated_at, query
+FROM default.detections FINAL
+ORDER BY detector, entity;
+```
+
+Each `(detector, entity)` row is the latest state. `first_seen` stays fixed
+through repeated firing evaluations and changes when a later firing episode
+starts; resolved entities have `state='ok'`. The table has no TTL so its state
+and transition history remain available for tuning.
+
+To add a detector, add its values block under `observability.detection.detectors`,
+add its SQL file under `files/observability/detection/`, and add one mapping
+entry in `kramerius.observability.detectionFiles` in
+`templates/observability/_helpers.tpl`, including its SQL parameter mapping. SQL must return zero rows when healthy
+and otherwise return the runner's fixed columns: `detector`, `entity`,
+`severity`, `summary`, `value`, and `threshold`. Cover its firing and resolution
+behavior in `ci/detection-cases.sh`.
 
 ## ClickHouse Maintenance
 

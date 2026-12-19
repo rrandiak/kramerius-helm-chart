@@ -78,6 +78,13 @@ spec:
                   name: {{ include "kramerius.observability.mcpSecretName" . }}
                   key: clickhouse-password
             {{- end }}
+            {{- if eq (include "kramerius.observability.detectionEnabled" .) "true" }}
+            - name: DETECTOR_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kramerius.observability.detectionSecretName" . }}
+                  key: clickhouse-password
+            {{- end }}
           volumeMounts:
             - name: clickhouse-maintenance
               mountPath: /sql

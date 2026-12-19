@@ -10,7 +10,7 @@ RUN_DIR     := $(CHART_ROOT).run
 MAKEFLAGS += --no-print-directory
 
 .PHONY: help run stop logs \
-	check lint render-check negative-check rollout-check values-check netpol-check config-check clickhouse-check gateway-check redis-check lua-check python-check
+	check lint render-check negative-check rollout-check values-check netpol-check config-check clickhouse-check detection-check gateway-check redis-check lua-check python-check
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -29,7 +29,7 @@ logs: ## Follow the local dev stack logs
 
 # ─── Quality gate (CI runs `make check`) ───
 
-check: lint render-check negative-check rollout-check values-check netpol-check config-check clickhouse-check gateway-check redis-check lua-check python-check ## Run every chart check
+check: lint render-check negative-check rollout-check values-check netpol-check config-check clickhouse-check detection-check gateway-check redis-check lua-check python-check ## Run every chart check
 
 lint: ## helm lint against every values profile
 	@for profile in minimal standard cdk maximal; do \
@@ -57,6 +57,9 @@ config-check: render-check ## Validate rendered Vector, collector and Lua config
 
 clickhouse-check: render-check ## Run the maintenance Job against a real ClickHouse seeded with pre-1.4.0 tables (needs docker/podman)
 	$(CHART_ROOT)ci/clickhouse-cases.sh
+
+detection-check: render-check ## Run detector transitions against a real ClickHouse and a recording webhook (needs docker/podman)
+	$(CHART_ROOT)ci/detection-cases.sh
 
 gateway-check: ## Run the gateway response cache in OpenResty; per-user responses stay per-user (needs docker/podman)
 	$(CHART_ROOT)ci/gateway-cache-cases.sh

@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+# Proves detector state transitions and the detector account's narrow grants
+# against the rendered maintenance and detection ConfigMaps.
+set -euo pipefail
+
+readonly CHART_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+readonly DOCKER="${DOCKER:-$(command -v podman 2>/dev/null || command -v docker)}"
+readonly RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/detection-check.XXXXXX")"
+readonly SUFFIX="$$"
+readonly NETWORK="kramerius-detection-check-$SUFFIX"
+readonly CONTAINER="kramerius-detection-check-$SUFFIX"
+readonly WEBHOOK="kramerius-detection-webhook-$SUFFIX"
+readonly ADMIN_PASSWORD="ci-admin"
+readonly DETECTOR_PASSWORD="ci-detector"
+readonly SLO_TARGET="0.9"
+readonly BURN_RATE="1"
+readonly IMAGE="$(python3 - "$CHART_ROOT/values.yaml" <<'PY'
+import sys, yaml
+image = yaml.safe_load(open(sys.argv[1]))["observability"]["clickhouse"]["image"]
+print(f"docker.io/{image['repository']}:{image['tag']}")
+PY
+)"
+
+cleanup() {
+  "$DOCKER" rm -f "$CONTAINER" "$WEBHOOK" >/dev/null 2>&1 || true
+  "$DOCKER" network rm "$NETWORK" >/dev/null 2>&1 || true
+  rm -rf "$RUN_DIR"
+}
+trap cleanup EXIT
+
+mkdir -p "$RUN_DIR/record"
+helm template kramerius "$CHART_ROOT" \
+  -f "$CHART_ROOT/values.maximal.yaml" -f "$CHART_ROOT/ci/values.ci.yaml" \
+  --set observability.detection.enabled=true \
+  --set observability.detection.clickhousePassword="$DETECTOR_PASSWORD" \
+  --set observability.detection.detectors.errorBudgetBurn.sloTarget="$SLO_TARGET" \
+  --set observability.detection.detectors.errorBudgetBurn.burnRate1h="$BURN_RATE" \
+  --set observability.detection.detectors.errorBudgetBurn.burnRate6h="$BURN_RATE" \
+  --set observability.detection.detectors.errorBudgetBurn.minRequests=1 \
+  --set observability.detection.detectors.clickhouseGrowth.enabled=false \
+  --set observability.detection.detectors.clickhouseGrowth.minFreePct=0 \
+  --set observability.detection.detectors.clickhouseGrowth.maxTableGiB=100000 \
+  >"$RUN_DIR/rendered.yaml"
+python3 "$CHART_ROOT/ci/manifests.py" extract "$RUN_DIR/rendered.yaml" "$RUN_DIR/config" \
+  'clickhouse-maintenance.sh' '*.sql' 'detection-run.sh' 'error-budget-burn.sql' 'clickhouse-growth.sql'
+readonly SQL_DIR="$RUN_DIR/config/clickhouse-maintenance"
+readonly DETECTORS_DIR="$RUN_DIR/config/detection"
+test -s "$SQL_DIR/clickhouse-maintenance.sh"
+test -s "$DETECTORS_DIR/detection-run.sh"
+
+"$DOCKER" network create "$NETWORK" >/dev/null
+"$DOCKER" run -d --name "$WEBHOOK" --network "$NETWORK" \
+  -v "$RUN_DIR/record:/record" \
+  -v "$CHART_ROOT/ci/fixtures/detection-webhook.py:/webhook.py:ro" \
+  python:3.13.2-alpine python /webhook.py >/dev/null
+"$DOCKER" run -d --name "$CONTAINER" --network "$NETWORK" \
+  -e CLICKHOUSE_USER=admin -e CLICKHOUSE_PASSWORD="$ADMIN_PASSWORD" \
+  -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
+  -v "$SQL_DIR:/sql:ro" -v "$DETECTORS_DIR:/detectors:ro" \
+  "$IMAGE" >/dev/null
+
+as_admin() {
+  "$DOCKER" exec -i "$CONTAINER" clickhouse client --user admin --password "$ADMIN_PASSWORD" "$@"
+}
+as_detector() {
+  "$DOCKER" exec -i "$CONTAINER" clickhouse client --user detector --password "$DETECTOR_PASSWORD" "$@"
+}
+run_maintenance() {
+  "$DOCKER" exec -e CH_HOST=localhost -e CLICKHOUSE_USER=admin \
+    -e CLICKHOUSE_PASSWORD="$ADMIN_PASSWORD" -e TABLE_WAIT_SECONDS=1 \
+    -e WAIT_FOR_TABLES= -e RETENTION_ACCESS_LOGS=90 -e RETENTION_TRACES=14 \
+    -e RETENTION_LOGS=30 -e RETENTION_METRICS=400 \
+    -e DETECTOR_PASSWORD="$DETECTOR_PASSWORD" \
+    "$CONTAINER" sh /sql/clickhouse-maintenance.sh
+}
+run_runner() {
+  local webhook="$1"
+  "$DOCKER" exec -u 101:101 \
+    -e CH_HOST=localhost -e CLICKHOUSE_USER=detector \
+    -e CLICKHOUSE_PASSWORD="$DETECTOR_PASSWORD" -e WEBHOOK_URL="$webhook" \
+    -e DETECTOR_PARAMS="--param_slo_target=$SLO_TARGET --param_burn_rate_1h=$BURN_RATE --param_burn_rate_6h=$BURN_RATE --param_min_requests=1" \
+    "$CONTAINER" sh /detectors/detection-run.sh
+}
+call_count() {
+  if [[ -f "$RUN_DIR/record/calls" ]]; then
+    wc -l <"$RUN_DIR/record/calls"
+  else
+    echo 0
+  fi
+}
+expect() {
+  local description="$1" expected="$2" actual="$3"
+  if [[ "$actual" == "$expected" ]]; then
+    echo "ok   $description"
+  else
+    echo "FAIL $description: expected '$expected', got '$actual'"
+    failed=1
+  fi
+}
+
+failed=0
+for _ in $(seq 60); do
+  as_admin --query "SELECT 1" >/dev/null 2>&1 && break
+  sleep 1
+done
+as_admin --query "SELECT 1" >/dev/null
+maintenance_rc=0
+run_maintenance >"$RUN_DIR/maintenance.log" 2>&1 || maintenance_rc=$?
+expect "maintenance creates schema and detector user" 0 "$maintenance_rc"
+if [[ "$maintenance_rc" -ne 0 ]]; then
+  tail -20 "$RUN_DIR/maintenance.log" >&2
+  exit 1
+fi
+
+as_admin --query "INSERT INTO default.nginx_access_logs (timestamp, remote_addr, request_method, request_uri, path, endpoint, status, body_bytes_sent, response_time_ms, http_referer, http_user_agent) VALUES (now64(3), '192.0.2.1', 'GET', '/', '/', '/healthy', 200, 1, 1, '', 'ci')"
+run_runner "http://$WEBHOOK:8080/webhook" >"$RUN_DIR/healthy.log"
+expect "healthy data has no firing detections" 0 "$(as_admin --query "SELECT count() FROM default.detections FINAL WHERE detector='error-budget-burn' AND state='firing'")"
+expect "healthy data sends no webhook" 0 "$(call_count)"
+
+as_admin --query "INSERT INTO default.nginx_access_logs (timestamp, remote_addr, request_method, request_uri, path, endpoint, status, body_bytes_sent, response_time_ms, http_referer, http_user_agent) SELECT now64(3), concat('192.0.2.', toString(number+2)), 'GET', '/', '/', '/burning', 503, 1, 1, '', 'ci' FROM numbers(5)"
+run_runner "http://$WEBHOOK:8080/webhook" >"$RUN_DIR/fire1.log"
+first_seen="$(as_admin --query "SELECT toString(first_seen) FROM default.detections FINAL WHERE detector='error-budget-burn' AND entity='/burning' AND state='firing'")"
+run_runner "http://$WEBHOOK:8080/webhook" >"$RUN_DIR/fire2.log"
+run_runner "http://$WEBHOOK:8080/webhook" >"$RUN_DIR/fire3.log"
+expect "burning requests send one FIRING notification across three runs" 1 "$(call_count)"
+expect "repeated firing keeps first_seen unchanged" "$first_seen" "$(as_admin --query "SELECT toString(first_seen) FROM default.detections FINAL WHERE detector='error-budget-burn' AND entity='/burning' AND state='firing'")"
+if grep -q 'burn_rate_1h:Float64' "$RUN_DIR/record/calls"; then
+  echo "ok   notification text carries the detector SQL"
+else
+  echo "FAIL notification text carries the detector SQL"
+  failed=1
+fi
+
+as_admin --query "ALTER TABLE default.nginx_access_logs DELETE WHERE endpoint = '/burning'" >/dev/null
+for _ in $(seq 30); do
+  [[ "$(as_admin --query "SELECT count() FROM default.nginx_access_logs WHERE endpoint='/burning'")" == 0 ]] && break
+  sleep 1
+done
+run_runner "http://$WEBHOOK:8080/webhook" >"$RUN_DIR/resolve.log"
+expect "clearing the fault sends one RESOLVED notification" 2 "$(call_count)"
+expect "cleared detector state is ok" ok "$(as_admin --query "SELECT state FROM default.detections FINAL WHERE detector='error-budget-burn' AND entity='/burning'")"
+
+as_admin --query "INSERT INTO default.nginx_access_logs (timestamp, remote_addr, request_method, request_uri, path, endpoint, status, body_bytes_sent, response_time_ms, http_referer, http_user_agent) SELECT now64(3), concat('192.0.2.', toString(number+20)), 'GET', '/', '/', '/dry-run', 503, 1, 1, '', 'ci' FROM numbers(5)"
+run_runner "" >"$RUN_DIR/dry-run.log"
+if grep -q 'dry-run: FIRING error-budget-burn /dry-run' "$RUN_DIR/dry-run.log"; then
+  echo "ok   empty webhook prints dry-run transition"
+else
+  echo "FAIL empty webhook prints dry-run transition"
+  failed=1
+fi
+expect "dry run makes no webhook call" 2 "$(call_count)"
+
+expect "detector cannot insert into nginx_access_logs" denied \
+  "$(as_detector --query "INSERT INTO default.nginx_access_logs (timestamp, remote_addr, request_method, request_uri, path, status, body_bytes_sent, response_time_ms, http_referer, http_user_agent) VALUES (now(), '', '', '', '', 200, 0, 0, '', '')" >/dev/null 2>&1 && echo allowed || echo denied)"
+expect "detector cannot drop a table" denied \
+  "$(as_detector --query "DROP TABLE default.nginx_access_logs" >/dev/null 2>&1 && echo allowed || echo denied)"
+
+exit "$failed"

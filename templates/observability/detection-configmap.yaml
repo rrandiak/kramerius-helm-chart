@@ -1,0 +1,24 @@
+{{- if eq (include "kramerius.observability.detectionEnabled" .) "true" }}
+{{- $files := include "kramerius.observability.detectionFiles" . | fromJson }}
+{{- $d := ((.Values.observability | default dict).detection | default dict) }}
+{{- $detectors := ($d.detectors | default dict) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: detection
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "kramerius.labels" . | nindent 4 }}
+    app.kubernetes.io/name: detection
+    app.kubernetes.io/component: observability
+data:
+  detection-run.sh: |
+{{ .Files.Get "files/observability/detection-run.sh" | indent 4 }}
+  {{- range $key, $definition := $files }}
+  {{- $cfg := (index $detectors $key) | default dict }}
+  {{- if ($cfg.enabled | default false) }}
+  {{ $definition.file }}.sql: |
+{{ $.Files.Get (printf "files/observability/detection/%s.sql" $definition.file) | indent 4 }}
+  {{- end }}
+  {{- end }}
+{{- end }}

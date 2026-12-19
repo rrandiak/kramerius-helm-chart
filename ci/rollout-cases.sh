@@ -10,9 +10,14 @@ failed=0
 # checksum <annotation> [helm args...] — value of one checksum/<annotation> line
 checksum() {
   local annotation="$1"
+  local -a detection_args=()
   shift
+  if [[ "$annotation" == detection-config ]]; then
+    detection_args=(--set observability.detection.enabled=true --set observability.detection.clickhousePassword=ci-detector)
+  fi
   helm template kramerius "$CHART_ROOT" \
-      -f "$CHART_ROOT/values.maximal.yaml" -f "$CHART_ROOT/ci/values.ci.yaml" "$@" |
+      -f "$CHART_ROOT/values.maximal.yaml" -f "$CHART_ROOT/ci/values.ci.yaml" \
+      "${detection_args[@]}" "$@" |
     awk -v key="checksum/$annotation:" '$1 == key && !found { print $2; found = 1 }'
 }
 
@@ -61,6 +66,25 @@ expect_rollout "a new library name renders the documents again" \
   gateway-openresty rolls "agents.libraryName=Other Library"
 expect_rollout "the MCP server on or off changes the gateway's includes" \
   gateway-openresty rolls "agents.mcp.enabled=false"
+expect_rollout "a detection threshold change rolls the detector" \
+  detection-config rolls "observability.detection.detectors.errorBudgetBurn.burnRate1h=9"
+
+sql_file="$CHART_ROOT/files/observability/detection/error-budget-burn.sql"
+sql_backup="$(mktemp)"
+cp "$sql_file" "$sql_backup"
+trap 'cp "$sql_backup" "$sql_file"; rm -f "$sql_backup"' EXIT
+before_sql="$(checksum detection-config)"
+printf '\n-- rollout check mutation\n' >>"$sql_file"
+after_sql="$(checksum detection-config)"
+cp "$sql_backup" "$sql_file"
+rm -f "$sql_backup"
+trap - EXIT
+if [[ -n "$before_sql" && "$before_sql" != "$after_sql" ]]; then
+  echo "ok   detector SQL changes roll the detector"
+else
+  echo "FAIL detector SQL changes roll the detector: checksum did not change"
+  failed=1
+fi
 expect_rollout "a new client token rolls kramerius-agents, which reads it at start" \
   agents rolls "agents.clientToken=rotated"
 expect_rollout "a new client token rolls the gateway, whose render reads it too" \

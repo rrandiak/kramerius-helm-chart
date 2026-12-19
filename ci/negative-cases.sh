@@ -33,6 +33,9 @@ readonly MINIMAL=(-f "$CHART_ROOT/values.minimal.yaml" -f "$CHART_ROOT/ci/values
 
 expect_failure "mcp without authToken" "observability.mcp.authToken is required" \
   "${MAXIMAL[@]}" --set observability.mcp.authToken=
+expect_failure "detection without a ClickHouse password" \
+  "observability.detection.clickhousePassword is required" \
+  "${MAXIMAL[@]}" --set observability.detection.enabled=true --set observability.detection.clickhousePassword=
 expect_failure "observability without a ClickHouse password" \
   "observability.clickhouse.password is required" \
   "${MAXIMAL[@]}" --set observability.clickhouse.password=
