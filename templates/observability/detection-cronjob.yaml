@@ -32,6 +32,9 @@ spec:
   failedJobsHistoryLimit: 3
   jobTemplate:
     spec:
+      # Shorter than the schedule, so a stuck run is killed before the next one is due
+      # (concurrencyPolicy: Forbid would otherwise skip every later run).
+      activeDeadlineSeconds: 240
       template:
         metadata:
           labels:

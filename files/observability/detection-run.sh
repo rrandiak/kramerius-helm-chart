@@ -26,8 +26,11 @@ readonly DETECTOR_DIR=${DETECTOR_DIR:-/detectors}
 failed=0
 
 ch() {
+  # Every query is bounded: with concurrencyPolicy Forbid, one hung query would
+  # otherwise block every later run, and detection would stop without a sound.
   # shellcheck disable=SC2086 # DETECTOR_PARAMS is a list of separate arguments
-  clickhouse client --host="$CH_HOST" ${DETECTOR_PARAMS:-} "$@"
+  clickhouse client --host="$CH_HOST" --max_execution_time="${DETECTOR_QUERY_TIMEOUT:-60}" \
+    ${DETECTOR_PARAMS:-} "$@"
 }
 
 # notify <FIRING|RESOLVED> <detector> <entity> <summary> <query file>
