@@ -10,6 +10,7 @@ trap 'rm -f "$MANIFEST"' EXIT
 helm template kramerius "$CHART_ROOT" -f "$CHART_ROOT/values.maximal.yaml" \
   -f "$CHART_ROOT/ci/values.ci.yaml" \
   --set networkPolicies.enabled=true \
+  --set observability.detection.enabled=true --set observability.detection.clickhousePassword=ci \
   --set 'networkPolicies.ingressController.namespaceSelector.matchLabels.kubernetes\.io/metadata\.name=ingress-nginx' \
   >"$MANIFEST"
 
@@ -44,7 +45,7 @@ def matches(selector, labels):
     return True
 
 rules = {
-    "clickhouse-ingress": ("clickhouse", ["gateway-openresty", "otel-collector", "hyperdx", "mcp-clickhouse", "clickhouse-maintenance"]),
+    "clickhouse-ingress": ("clickhouse", ["gateway-openresty", "otel-collector", "hyperdx", "mcp-clickhouse", "clickhouse-maintenance", "detection"]),
     "gateway-redis-ingress": ("gateway-redis", ["gateway-openresty", "gateway-management-client"]),
     "mongodb-ingress": ("mongodb", ["hyperdx"]),
     "hyperdx-ingress": ("hyperdx", []),

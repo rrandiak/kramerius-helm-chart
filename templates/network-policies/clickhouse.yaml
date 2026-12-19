@@ -32,6 +32,12 @@ spec:
             matchLabels:
               app.kubernetes.io/name: clickhouse-maintenance
               app.kubernetes.io/component: observability
+        {{- if eq (include "kramerius.observability.detectionEnabled" .) "true" }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: detection
+              app.kubernetes.io/component: observability
+        {{- end }}
       ports:
         - protocol: TCP
           port: 8123
