@@ -1035,6 +1035,9 @@ observability:
   # Free-form deployment label emitted as the deployment.environment resource
   # attribute on JVM telemetry (e.g. "prod", "test"). Empty = not emitted.
   environment: ""
+  # Emit a deploy marker in ClickHouse after maintenance completes.
+  deployEvents:
+    enabled: false
 
   vector:
     image:
@@ -1073,6 +1076,8 @@ observability:
     # one Secret. Required when observability.enabled=true unless existingSecret
     # is set. Generate password: openssl rand -hex 32
     user: ""
+    # ClickHouse SQL administrator name for named-collection privilege management.
+    adminUser: ""
     password: ""
     # Secret with keys CLICKHOUSE_USER and CLICKHOUSE_PASSWORD, managed outside
     # the chart. When set, user/password above are ignored. Prefer it in
@@ -1187,6 +1192,10 @@ observability:
     # Password for the read-only `mcp` ClickHouse user.
     # Required unless existingSecret is set. Generate: openssl rand -hex 32
     clickhousePassword: ""
+    # Opt-in stalled-process detector credential. Requires CNPG and a ClickHouse admin user.
+    processDatabasePassword: ""
+    # Existing basic-auth Secret (username=process_detector, password); replaces the chart Secret.
+    processDatabaseExistingSecret: ""
     # Secret with keys `auth-token` and `clickhouse-password`. When set, the two
     # values above are ignored and the chart renders no Secret of its own.
     # The clickhouse-maintenance Job sets the `mcp` user's password from this
@@ -1269,6 +1278,11 @@ observability:
         enabled: true
         shareFactor: 2.0
         queueMs: 100
+      stalledProcess:
+        enabled: false
+        noProgressMinutes: 60
+        maxRunningMinutes:
+          default: 240
     resources:
       requests:
         cpu: "50m"

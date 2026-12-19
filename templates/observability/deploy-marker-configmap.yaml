@@ -1,0 +1,25 @@
+{{- if eq (include "kramerius.observability.deployEventsEnabled" .) "true" }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: deploy-marker
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "kramerius.labels" . | nindent 4 }}
+    app.kubernetes.io/name: deploy-marker
+    app.kubernetes.io/component: observability
+data:
+  deploy-marker.sql: |
+    INSERT INTO default.deploy_events
+      (timestamp, chart_version, app_version, revision, release, namespace, environment, images, values_hash)
+    VALUES
+      (now64(3),
+       '{{ .Chart.Version | replace "'" "''" }}',
+       '{{ .Chart.AppVersion | replace "'" "''" }}',
+       {{ .Release.Revision }},
+       '{{ .Release.Name | replace "'" "''" }}',
+       '{{ .Release.Namespace | replace "'" "''" }}',
+       '{{ .Values.observability.environment | default "" | replace "'" "''" }}',
+       {{ include "kramerius.observability.deployImagesSql" . }},
+       '{{ toYaml .Values | sha256sum }}');
+{{- end }}

@@ -38,6 +38,15 @@ Resources rendered per role depend on its resolved mode. Each role is resolved i
 | Service (auto) | `<cluster.name>-ro` | Created by CNPG operator — read-only endpoint |
 | Service (auto) | `<cluster.name>-r` | Created by CNPG operator — any replica endpoint |
 
+When `observability.detection.detectors.stalledProcess.enabled` is true, the
+process CNPG Cluster manages `process_detector`, a non-superuser login. The
+ClickHouse maintenance hook reapplies CONNECT, schema USAGE, SELECT on existing
+process tables, and default SELECT privileges for tables created by the process
+owner. This also handles upgrades of existing CNPG clusters. The
+`process-detector` basic-auth Secret, or the Secret configured by
+`observability.detection.processDatabaseExistingSecret`, is read by ClickHouse
+through a named collection; the password is not embedded in detector SQL.
+
 ### PG mode
 
 | Resource | Name | Notes |

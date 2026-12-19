@@ -11,6 +11,8 @@ metadata:
 data:
   clickhouse-maintenance.sh: |
 {{ .Files.Get "files/observability/clickhouse-maintenance.sh" | indent 4 }}
+  process-db-grants.sh: |
+{{ .Files.Get "files/observability/process-db-grants.sh" | indent 4 }}
   init.sql: |
     {{- include "kramerius.observability.clickhouseInitSql" . | nindent 4 }}
 {{- if eq (include "kramerius.observability.mcpEnabled" .) "true" }}

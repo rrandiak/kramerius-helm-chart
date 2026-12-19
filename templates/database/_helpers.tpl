@@ -222,6 +222,15 @@ spec:
     parameters:
       max_connections: {{ $cluster.maxConnections | quote }}
   {{- end }}
+  {{- $managedRoles := list }}
+  {{- if and (eq $role "process") (eq (include "kramerius.observability.stalledProcessEnabled" $root) "true") }}
+  {{- $managedRoles = append $managedRoles (dict "name" "process_detector" "ensure" "present" "login" true "createdb" false "createrole" false "superuser" false "passwordSecret" (dict "name" (include "kramerius.observability.processDatabaseSecretName" $root | trim))) }}
+  {{- end }}
+  {{- if $managedRoles }}
+  managed:
+    roles:
+      {{- toYaml $managedRoles | nindent 6 }}
+  {{- end }}
   bootstrap:
     initdb:
       database: {{ default $role $jdbc.database }}

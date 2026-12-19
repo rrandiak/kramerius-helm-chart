@@ -915,8 +915,12 @@ queries bound latency to four matching windows, fan-out to the current and prior
 | Value | Default | Description |
 |---|---:|---|
 | `observability.detection.enabled` | `false` | Enables the Secret, ConfigMap, and CronJob; also makes the maintenance Job create the detector user and `default.detections`. |
+| `observability.deployEvents.enabled` | `false` | Adds a post-install/post-upgrade hook that records Helm revisions in `default.deploy_events`. |
 | `observability.detection.schedule` | `*/5 * * * *` | Cron schedule for evaluations. |
 | `observability.detection.clickhousePassword` | `""` | Required detector user password unless `existingSecret` is set. |
+| `observability.detection.processDatabasePassword` | `""` | Password for the CNPG `process_detector` login. Required when stalled-process is enabled unless `processDatabaseExistingSecret` is set. |
+| `observability.detection.processDatabaseExistingSecret` | `""` | Existing basic-auth Secret with `username: process_detector` and `password`; suppresses the chart-managed process-detector Secret and is used by CNPG and ClickHouse. |
+| `observability.clickhouse.adminUser` | `""` | With `clickhouse.existingSecret`, the username configured for the ClickHouse administrator; enables the narrow named-collection grant during detector setup. Otherwise defaults to `clickhouse.user`. |
 | `observability.detection.webhookUrl` | `""` | Incoming webhook target; empty selects dry-run logging. |
 | `observability.detection.existingSecret` | `""` | Existing Secret name, with `clickhouse-password` and optional `webhook-url` keys. |
 | `observability.detection.detectors.errorBudgetBurn.enabled` | `true` | Evaluates 1 h and 6 h endpoint error budget burn together. |
@@ -939,6 +943,9 @@ queries bound latency to four matching windows, fan-out to the current and prior
 | `observability.detection.detectors.upstreamSkew.enabled` | `true` | Finds an overloaded upstream pod or gateway-side queueing. |
 | `observability.detection.detectors.upstreamSkew.shareFactor` | `2.0` | Required multiple of fair request share; applies only with at least two pods. |
 | `observability.detection.detectors.upstreamSkew.queueMs` | `100` | Minimum gateway p95 minus upstream p95 in milliseconds. |
+| `observability.detection.detectors.stalledProcess.enabled` | `false` | Opt-in process-state detector. Requires `databases.process.mode=cnpg`, either process database credential setting, and a ClickHouse admin user for the named-collection grant. |
+| `observability.detection.detectors.stalledProcess.noProgressMinutes` | `60` | Fires for a definition with queued PLANNED work, no recent starts, and an oldest queued process this old. |
+| `observability.detection.detectors.stalledProcess.maxRunningMinutes` | `{default: 240}` | Runtime limits by `pcp_plugin.plugin_id`, with `default` fallback. |
 | `observability.detection.resources` | `50m` CPU / `128Mi` memory request; `500m` / `512Mi` limit | Resources for the detector container. |
 
 `span-fanout` and `new-exception` read OTEL tables created by the collector. If
@@ -968,6 +975,33 @@ entry in `kramerius.observability.detectionFiles` in
 and otherwise return the runner's fixed columns: `detector`, `entity`,
 `severity`, `summary`, `value`, and `threshold`. Cover its firing and resolution
 behavior in `ci/detection-cases.sh`.
+
+### Process state and deploy markers
+
+`stalled-process` reads `public.pcp_process` and `public.pcp_profile` through the
+ClickHouse named collection `process_manager`. Process state is the upstream
+`ProcessState` integer (`RUNNING=6`, `PLANNED=5`); each profile's `plugin_id`
+selects its runtime budget. The chart provisions the `process_detector` CNPG
+login with SELECT-only grants on the process database and supplies its password
+to ClickHouse through the `process-detector` Secret, or the Secret named by
+`processDatabaseExistingSecret` (basic-auth keys `username=process_detector` and
+`password`). The detector is opt-in because it requires this separate database
+role credential; enabling the other SQL-only detectors does not require it. The
+maintenance hook applies
+the grants on each install and upgrade, including existing databases. This
+detector currently requires `databases.process.mode=cnpg`.
+
+When `observability.deployEvents.enabled=true`, the `deploy-marker` hook runs
+after the maintenance hook has created the DDL and inserts one row per Helm
+revision into `default.deploy_events`. The row includes release,
+namespace, chart/app versions, environment, an image map for the gateway,
+gateway management and Redis, public/curator/process-manager, each worker group,
+admin client, agents, Hazelcast, ClickHouse/Vector/HyperDX/MongoDB/collector/MCP,
+the GeoIP downloader, the pinned process DB grant client, and configured
+PostgreSQL images, plus the SHA-256 of
+rendered values. `default.v_deploys` is the curated view; pair deploy times with
+`v_release_compare` when checking whether a version change preceded a regression.
+Jobs are removed after success and before the next hook run.
 
 ## ClickHouse Maintenance
 

@@ -45,6 +45,9 @@ expect_failure "blackbox ingestion requires a source" \
 expect_failure "blackbox source URL must be HTTP(S)" \
   "observability.blackbox.sources[].url must be an http(s) URL with a path" \
   "${MAXIMAL[@]}" --set observability.blackbox.enabled=true --set observability.blackbox.sources[0].name=dk --set observability.blackbox.sources[0].url=ftp://example.org/measurements
+expect_failure "stalled-process detection without a PostgreSQL credential" \
+  "observability.detection.processDatabasePassword or observability.detection.processDatabaseExistingSecret is required" \
+  "${MAXIMAL[@]}" --set observability.detection.enabled=true --set observability.detection.clickhousePassword=ci-detector --set observability.detection.detectors.stalledProcess.enabled=true --set observability.detection.processDatabasePassword= --set observability.detection.processDatabaseExistingSecret=
 expect_failure "observability without a ClickHouse password" \
   "observability.clickhouse.password is required" \
   "${MAXIMAL[@]}" --set observability.clickhouse.password=

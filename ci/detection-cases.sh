@@ -9,6 +9,7 @@ readonly RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/detection-check.XXXXXX")"
 readonly SUFFIX="$$"
 readonly NETWORK="kramerius-detection-check-$SUFFIX"
 readonly CONTAINER="kramerius-detection-check-$SUFFIX"
+readonly POSTGRES="kramerius-detection-postgres-$SUFFIX"
 readonly WEBHOOK="kramerius-detection-webhook-$SUFFIX"
 readonly ADMIN_PASSWORD="ci-admin"
 readonly DETECTOR_PASSWORD="ci-detector"
@@ -22,7 +23,7 @@ PY
 )"
 
 cleanup() {
-  "$DOCKER" rm -f "$CONTAINER" "$WEBHOOK" >/dev/null 2>&1 || true
+  "$DOCKER" rm -f "$CONTAINER" "$POSTGRES" "$WEBHOOK" >/dev/null 2>&1 || true
   "$DOCKER" network rm "$NETWORK" >/dev/null 2>&1 || true
   rm -rf "$RUN_DIR"
 }
@@ -61,7 +62,9 @@ fi
 helm template kramerius "$CHART_ROOT" \
   -f "$CHART_ROOT/values.maximal.yaml" -f "$CHART_ROOT/ci/values.ci.yaml" \
   --set observability.detection.enabled=true \
+  --set observability.deployEvents.enabled=true \
   --set observability.detection.clickhousePassword="$DETECTOR_PASSWORD" \
+  --set observability.detection.processDatabasePassword=ci-process-detector \
   --set observability.detection.detectors.errorBudgetBurn.sloTarget="$SLO_TARGET" \
   --set observability.detection.detectors.errorBudgetBurn.burnRate1h="$BURN_RATE" \
   --set observability.detection.detectors.errorBudgetBurn.burnRate6h="$BURN_RATE" \
@@ -81,12 +84,22 @@ helm template kramerius "$CHART_ROOT" \
   --set observability.detection.detectors.newException.lookbackDays=14 \
   --set observability.detection.detectors.upstreamSkew.shareFactor=1.5 \
   --set observability.detection.detectors.upstreamSkew.queueMs=10 \
+  --set observability.detection.detectors.stalledProcess.enabled=true \
+  --set observability.detection.detectors.stalledProcess.noProgressMinutes=60 \
+  --set-json observability.detection.detectors.stalledProcess.maxRunningMinutes='{"default":5,"slow-import":5,"quick-check":30,"idle-reindex":240}' \
   >"$RUN_DIR/rendered.yaml"
 python3 "$CHART_ROOT/ci/manifests.py" extract "$RUN_DIR/rendered.yaml" "$RUN_DIR/config" \
-  'clickhouse-maintenance.sh' '*.sql' 'detection-run.sh' 'error-budget-burn.sql' 'clickhouse-growth.sql' 'blackbox.sql'
+  'clickhouse-maintenance.sh' 'process-db-grants.sh' '*.sql' 'detection-run.sh' 'error-budget-burn.sql' 'clickhouse-growth.sql' 'blackbox.sql' 'stalled-process.sql'
 readonly SQL_DIR="$RUN_DIR/config/clickhouse-maintenance"
-readonly DETECTORS_DIR="$RUN_DIR/config/detection"
+readonly DETECTORS_DIR="$RUN_DIR/detector-tests"
+readonly MARKER_DIR="$RUN_DIR/config/deploy-marker"
+mkdir -p "$DETECTORS_DIR"
+cp "$RUN_DIR/config/detection/detection-run.sh" "$DETECTORS_DIR/"
+# Every rendered detector, as the CronJob gets them; cases that need only one
+# pass a DETECTOR_FILTER to run_runner.
+cp "$RUN_DIR"/config/detection/*.sql "$DETECTORS_DIR/"
 test -s "$SQL_DIR/clickhouse-maintenance.sh"
+test -s "$SQL_DIR/process-db-grants.sh"
 test -s "$DETECTORS_DIR/detection-run.sh"
 if [[ -s "$DETECTORS_DIR/span-fanout.sql" ]]; then
   echo "ok   enabled spanmetrics pipeline renders span-fanout.sql"
@@ -94,16 +107,43 @@ else
   echo "FAIL enabled spanmetrics pipeline renders span-fanout.sql: key was absent"
   exit 1
 fi
+test -s "$DETECTORS_DIR/stalled-process.sql"
+test -s "$MARKER_DIR/deploy-marker.sql"
 
 "$DOCKER" network create "$NETWORK" >/dev/null
 "$DOCKER" run -d --name "$WEBHOOK" --network "$NETWORK" \
   -v "$RUN_DIR/record:/record" \
   -v "$CHART_ROOT/ci/fixtures/detection-webhook.py:/webhook.py:ro" \
   python:3.13.2-alpine python /webhook.py >/dev/null
+"$DOCKER" run -d --name "$POSTGRES" --network "$NETWORK" \
+  -e POSTGRES_DB=process -e POSTGRES_USER=process -e POSTGRES_PASSWORD=ci-process-owner \
+  -v "$CHART_ROOT/ci/fixtures/stalled-process.sql:/docker-entrypoint-initdb.d/01-process.sql:ro" \
+  -v "$SQL_DIR/process-db-grants.sh:/grants.sh:ro" \
+  postgres:16.6-alpine >/dev/null
+cat >"$RUN_DIR/process-manager.xml" <<'XML'
+<clickhouse><named_collections><process_manager>
+  <host>kramerius-detection-postgres-REPLACE</host><port>5432</port>
+  <database>process</database><user>process_detector</user><password>ci-process-detector</password>
+</process_manager></named_collections></clickhouse>
+XML
+sed -i "s/kramerius-detection-postgres-REPLACE/$POSTGRES/" "$RUN_DIR/process-manager.xml"
+cat >"$RUN_DIR/named-collection-access.xml" <<'XML'
+<clickhouse><users><admin><named_collection_control>1</named_collection_control></admin></users></clickhouse>
+XML
+for _ in $(seq 60); do
+  "$DOCKER" exec "$POSTGRES" psql -h localhost -U process -d process -c 'SELECT 1' >/dev/null 2>&1 && break
+  sleep 1
+done
+"$DOCKER" exec "$POSTGRES" psql -h localhost -U process -d process -v ON_ERROR_STOP=1 -c "CREATE ROLE process_detector LOGIN PASSWORD 'ci-process-detector'" >/dev/null
+"$DOCKER" exec -e PGHOST=localhost -e PGPORT=5432 -e PGDATABASE=process \
+  -e PGUSER=process -e PGPASSWORD=ci-process-owner -e PROCESS_DB_OWNER=process \
+  "$POSTGRES" /bin/sh /grants.sh >/dev/null
 "$DOCKER" run -d --name "$CONTAINER" --network "$NETWORK" \
   -e CLICKHOUSE_USER=admin -e CLICKHOUSE_PASSWORD="$ADMIN_PASSWORD" \
   -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
   -v "$SQL_DIR:/sql:ro" -v "$DETECTORS_DIR:/detectors:ro" \
+  -v "$RUN_DIR/process-manager.xml:/etc/clickhouse-server/config.d/process-manager.xml:ro" \
+  -v "$RUN_DIR/named-collection-access.xml:/etc/clickhouse-server/users.d/named-collection-access.xml:ro" \
   "$IMAGE" >/dev/null
 
 as_admin() {
@@ -126,7 +166,7 @@ run_runner() {
     -e CH_HOST=localhost -e CLICKHOUSE_USER=detector \
     -e CLICKHOUSE_PASSWORD="$DETECTOR_PASSWORD" -e WEBHOOK_URL="$webhook" \
     -e DETECTOR_FILTER="$filter" \
-    -e DETECTOR_PARAMS="--param_slo_target=$SLO_TARGET --param_burn_rate_1h=$BURN_RATE --param_burn_rate_6h=$BURN_RATE --param_min_requests=1 --param_factor=2 --param_sustained_buckets=3 --param_week_over_week_pct=50 --param_min_calls=1 --param_lookback_days=14 --param_share_factor=1.5 --param_queue_ms=10 --param_sustained_minutes=1 --param_latency_factor=2" \
+    -e DETECTOR_PARAMS="--param_slo_target=$SLO_TARGET --param_burn_rate_1h=$BURN_RATE --param_burn_rate_6h=$BURN_RATE --param_min_requests=1 --param_factor=2 --param_sustained_buckets=3 --param_week_over_week_pct=50 --param_min_calls=1 --param_lookback_days=14 --param_share_factor=1.5 --param_queue_ms=10 --param_sustained_minutes=1 --param_latency_factor=2 --param_no_progress_minutes=60 --param_max_running_minutes={\"default\":5,\"slow-import\":5,\"quick-check\":30,\"idle-reindex\":240}" \
     "$CONTAINER" sh /detectors/detection-run.sh
 }
 call_count() {
@@ -160,6 +200,16 @@ if [[ "$maintenance_rc" -ne 0 ]]; then
   tail -20 "$RUN_DIR/maintenance.log" >&2
   exit 1
 fi
+as_admin --query "$(cat "$MARKER_DIR/deploy-marker.sql")"
+expect "deploy marker records the rendered release revision" 1 "$(as_admin --query "SELECT count() FROM default.deploy_events WHERE revision=1 AND release='kramerius'")"
+expect "v_deploys exposes the recorded revision" 1 "$(as_admin --query "SELECT count() FROM default.v_deploys WHERE revision=1 AND release='kramerius'")"
+expect "deploy marker records component images" 1 "$(as_admin --query "SELECT count() FROM default.deploy_events WHERE mapContains(images, 'kramerius-public')")"
+expect "deploy marker stores a SHA-256 values hash" 1 "$(as_admin --query "SELECT count() FROM default.deploy_events WHERE length(values_hash)=64")"
+as_admin --query "CREATE NAMED COLLECTION unrelated AS host='postgres', port=5432, database='process', user='process_detector', password='ci-process-detector'"
+expect "detector cannot access an unrelated named collection" denied \
+  "$(as_detector --query "SELECT * FROM postgresql(unrelated, table='pcp_process') LIMIT 1" >/dev/null 2>&1 && echo allowed || echo denied)"
+expect "process detector role cannot write the process database" denied \
+  "$("$DOCKER" exec -e PGPASSWORD=ci-process-detector "$POSTGRES" psql -h localhost -U process_detector -d process -c "DELETE FROM pcp_process" >/dev/null 2>&1 && echo allowed || echo denied)"
 
 as_admin --query "INSERT INTO default.nginx_access_logs (timestamp, remote_addr, request_method, request_uri, path, endpoint, status, body_bytes_sent, response_time_ms, http_referer, http_user_agent) VALUES (now64(3), '192.0.2.1', 'GET', '/', '/', '/healthy', 200, 1, 1, '', 'ci')"
 run_runner "http://$WEBHOOK:8080/webhook" >"$RUN_DIR/healthy.log"
@@ -211,6 +261,13 @@ done
 as_admin --query "INSERT INTO default.blackbox_measurements VALUES (now64(3) - INTERVAL 120 SECOND, 'dk', 'T1', 1, 'MOŽNÝ PROBLÉM'), (now64(3) - INTERVAL 30 SECOND, 'dk', 'T1', 1, 'MOŽNÝ PROBLÉM')"
 run_runner "" >"$RUN_DIR/blackbox-sustained.log"
 expect "sustained blackbox problem fires" 1 "$(as_admin --query "SELECT count() FROM default.detections FINAL WHERE detector='blackbox' AND entity='status:dk' AND state='firing'")"
+"$DOCKER" exec "$POSTGRES" psql -h localhost -U process -d process -v ON_ERROR_STOP=1 -c "INSERT INTO pcp_profile VALUES ('slow-profile', 'slow-import'), ('fine-profile', 'quick-check'), ('idle-profile', 'idle-reindex')" >/dev/null
+"$DOCKER" exec "$POSTGRES" psql -h localhost -U process -d process -v ON_ERROR_STOP=1 -c "INSERT INTO pcp_process VALUES ('stuck-1', 6, now() - interval '20 minutes', now() - interval '21 minutes', 'slow-profile'), ('fine-1', 6, now() - interval '2 minutes', now() - interval '3 minutes', 'fine-profile'), ('queued-1', 5, NULL, now() - interval '90 minutes', 'idle-profile')" >/dev/null
+run_runner "" >"$RUN_DIR/stalled-process.log"
+expect "stalled process detector finds only the over-budget process and idle queue" 2 "$(as_admin --query "SELECT count() FROM default.detections FINAL WHERE detector='stalled-process' AND state='firing'")"
+expect "stalled process detector includes the stuck process" 1 "$(as_admin --query "SELECT count() FROM default.detections FINAL WHERE detector='stalled-process' AND entity='running:stuck-1' AND state='firing'")"
+expect "stalled process detector excludes the fine process" 0 "$(as_admin --query "SELECT count() FROM default.detections FINAL WHERE detector='stalled-process' AND entity='running:fine-1' AND state='firing'")"
+expect "stalled process detector finds queued idle work" 1 "$(as_admin --query "SELECT count() FROM default.detections FINAL WHERE detector='stalled-process' AND entity='queue:idle-reindex' AND state='firing'")"
 
 expect "detector cannot insert into nginx_access_logs" denied \
   "$(as_detector --query "INSERT INTO default.nginx_access_logs (timestamp, remote_addr, request_method, request_uri, path, status, body_bytes_sent, response_time_ms, http_referer, http_user_agent) VALUES (now(), '', '', '', '', 200, 0, 0, '', '')" >/dev/null 2>&1 && echo allowed || echo denied)"

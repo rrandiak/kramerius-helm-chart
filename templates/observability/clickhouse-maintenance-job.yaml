@@ -27,8 +27,10 @@ metadata:
     app.kubernetes.io/component: observability
   annotations:
     helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "0"
     helm.sh/hook-delete-policy: before-hook-creation
     argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/sync-wave: "0"
     argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
 spec:
   backoffLimit: 2
@@ -45,6 +47,36 @@ spec:
       {{- if (($c.image | default dict).pullSecret) }}
       imagePullSecrets:
         - name: {{ (($c.image | default dict).pullSecret) | quote }}
+      {{- end }}
+      {{- if eq (include "kramerius.observability.stalledProcessEnabled" .) "true" }}
+      initContainers:
+        - name: process-db-grants
+          image: postgres:16.6-alpine
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "/sql/process-db-grants.sh"]
+          env:
+            - name: PGHOST
+              value: {{ include "kramerius.database.jdbcHost" (dict "root" . "role" "process") | quote }}
+            - name: PGPORT
+              value: {{ include "kramerius.database.jdbcPort" (dict "root" . "role" "process") | quote }}
+            - name: PGDATABASE
+              value: {{ ((.Values.databases.process | default dict).jdbc | default dict).database | default "process" | quote }}
+            - name: PGUSER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kramerius.database.secretName" (dict "root" . "role" "process") }}
+                  key: username
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kramerius.database.secretName" (dict "root" . "role" "process") }}
+                  key: password
+            - name: PROCESS_DB_OWNER
+              value: {{ ((.Values.databases.process | default dict).jdbc | default dict).username | default "process" | quote }}
+          volumeMounts:
+            - name: clickhouse-maintenance
+              mountPath: /sql
+              readOnly: true
       {{- end }}
       containers:
         - name: maintenance

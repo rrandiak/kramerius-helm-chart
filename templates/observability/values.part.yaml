@@ -13,6 +13,10 @@ observability:
   # attribute on JVM telemetry (e.g. "prod", "test"). Empty = not emitted.
   environment: ""
 
+  # Record Helm revisions in default.deploy_events for deploy/incident correlation.
+  deployEvents:
+    enabled: false
+
   vector:
     image:
       repository: timberio/vector
@@ -57,6 +61,9 @@ observability:
     # Admin credentials, delivered to every consumer through one Secret.
     # Required unless existingSecret is set. Generate: openssl rand -hex 32
     user: ""
+    # Username whose server-side account may grant access to configured named collections.
+    # Defaults to user above; required with existingSecret when detection is enabled.
+    adminUser: ""
     password: ""
     # Secret with keys CLICKHOUSE_USER and CLICKHOUSE_PASSWORD; overrides the two above.
     existingSecret: ""
@@ -183,6 +190,12 @@ observability:
     # Password for the read-only `mcp` ClickHouse user.
     # Required unless existingSecret is set. Generate: openssl rand -hex 32
     clickhousePassword: ""
+    # Password for CNPG's process_detector read-only role. Required when stalledProcess is enabled
+    # unless processDatabaseExistingSecret is set.
+    processDatabasePassword: ""
+    # Existing basic-auth Secret with username=process_detector and a password key. When set,
+    # the chart renders no process-detector Secret and CNPG/ClickHouse use this Secret.
+    processDatabaseExistingSecret: ""
     # Secret with keys `auth-token` and `clickhouse-password`. When set, the two
     # values above are ignored and the chart renders no Secret of its own.
     # The clickhouse-maintenance Job sets the `mcp` user's password from this
@@ -270,6 +283,15 @@ observability:
         enabled: true
         shareFactor: 2.0
         queueMs: 100
+      # Reads pcp_process directly through ClickHouse's PostgreSQL table function.
+      # maxRunningMinutes is keyed by pcp_plugin.plugin_id, with a default fallback.
+      stalledProcess:
+        # Opt-in: requires databases.process.mode=cnpg and either processDatabasePassword or
+        # processDatabaseExistingSecret. ClickHouse also needs its admin user for the named-collection grant.
+        enabled: false
+        noProgressMinutes: 60
+        maxRunningMinutes:
+          default: 240
     # Small client-only CronJob; it runs the ClickHouse CLI and wget.
     resources:
       requests:

@@ -4,11 +4,23 @@
 {{- $detectors := ($d.detectors | default dict) }}
 {{- $files := include "kramerius.observability.detectionFiles" . | fromJson -}}
 {{- $params := list -}}
+{{- $stalled := ($detectors.stalledProcess | default dict) -}}
+{{- if ($stalled.enabled | default true) -}}
+  {{- $budgets := ($stalled.maxRunningMinutes | default dict) -}}
+  {{- if not (hasKey $budgets "default") -}}
+    {{- fail "observability.detection.detectors.stalledProcess.maxRunningMinutes.default is required" -}}
+  {{- end -}}
+  {{- if or (le (int $budgets.default) 0) (le (int ($stalled.noProgressMinutes | default 0)) 0) -}}
+    {{- fail "observability.detection.detectors.stalledProcess maxRunningMinutes.default and noProgressMinutes must be greater than zero" -}}
+  {{- end -}}
+{{- end -}}
 {{- range $key, $definition := $files -}}
   {{- $cfg := (index $detectors $key) | default dict -}}
   {{- if ($cfg.enabled | default false) -}}
     {{- range $param, $valueKey := $definition.params -}}
-      {{- $params = append $params (printf "--param_%s=%v" $param (index $cfg $valueKey)) -}}
+      {{- $value := index $cfg $valueKey -}}
+      {{- if eq $param "max_running_minutes" }}{{ $value = toJson $value }}{{ end -}}
+      {{- $params = append $params (printf "--param_%s=%v" $param $value) -}}
     {{- end -}}
   {{- end -}}
 {{- end -}}

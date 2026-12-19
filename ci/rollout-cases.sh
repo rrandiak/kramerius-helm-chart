@@ -13,7 +13,7 @@ checksum() {
   local -a detection_args=()
   shift
   if [[ "$annotation" == detection-config ]]; then
-    detection_args=(--set observability.detection.enabled=true --set observability.detection.clickhousePassword=ci-detector)
+    detection_args=(--set observability.detection.enabled=true --set observability.detection.detectors.stalledProcess.enabled=true --set observability.detection.clickhousePassword=ci-detector --set observability.detection.processDatabasePassword=ci-process)
   fi
   helm template kramerius "$CHART_ROOT" \
       -f "$CHART_ROOT/values.maximal.yaml" -f "$CHART_ROOT/ci/values.ci.yaml" \
@@ -68,6 +68,8 @@ expect_rollout "the MCP server on or off changes the gateway's includes" \
   gateway-openresty rolls "agents.mcp.enabled=false"
 expect_rollout "a detection threshold change rolls the detector" \
   detection-config rolls "observability.detection.detectors.errorBudgetBurn.burnRate1h=9"
+expect_rollout "process detector password rotation rolls ClickHouse" \
+  clickhouse-config rolls "observability.detection.processDatabasePassword=rotated"
 
 sql_file="$CHART_ROOT/files/observability/detection/error-budget-burn.sql"
 sql_backup="$(mktemp)"

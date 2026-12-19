@@ -1,4 +1,9 @@
 {{- if eq (include "kramerius.observability.enabled" .) "true" }}
+{{- $c := (.Values.observability.clickhouse | default dict) }}
+{{- $adminUser := default ($c.user | default "") ($c.adminUser | default "") }}
+{{- if and (eq (include "kramerius.observability.stalledProcessEnabled" .) "true") (not $adminUser) }}
+{{- fail "observability.clickhouse.adminUser is required with existingSecret when stalledProcess detection is enabled" }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -56,4 +61,28 @@ data:
     {{- end }}
     {{- end }}
     </clickhouse>
+{{- if eq (include "kramerius.observability.stalledProcessEnabled" .) "true" }}
+  named-collection-access.xml: |
+    <clickhouse>
+      <users>
+        <{{ $adminUser }}>
+          <named_collection_control>1</named_collection_control>
+        </{{ $adminUser }}>
+      </users>
+    </clickhouse>
+{{- end }}
+{{- if eq (include "kramerius.observability.stalledProcessEnabled" .) "true" }}
+  process-manager.xml: |
+    <clickhouse>
+      <named_collections>
+        <process_manager>
+          <host>{{ include "kramerius.database.jdbcHost" (dict "root" . "role" "process") }}</host>
+          <port>{{ include "kramerius.database.jdbcPort" (dict "root" . "role" "process") }}</port>
+          <database>{{ ((.Values.databases.process | default dict).jdbc | default dict).database | default "process" }}</database>
+          <user>process_detector</user>
+          <password from_env="PROCESS_DB_PASSWORD"/>
+        </process_manager>
+      </named_collections>
+    </clickhouse>
+{{- end }}
 {{- end }}

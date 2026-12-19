@@ -9,7 +9,8 @@ the collector's own config, so collector changes restarted the wrong pod).
 */}}
 {{- define "kramerius.checksum.clickhousePod" -}}
 {{- $config := include (print $.Template.BasePath "/observability/clickhouse-net-configmap.yaml") . -}}
-{{- mustToJson (dict "config" $config "credentials" (include "kramerius.checksum.clickhouseCredentials" .)) | sha256sum -}}
+{{- $d := ((.Values.observability | default dict).detection | default dict) -}}
+{{- mustToJson (dict "config" $config "credentials" (include "kramerius.checksum.clickhouseCredentials" .) "processDatabasePassword" ($d.processDatabasePassword | default "")) | sha256sum -}}
 {{- end }}
 
 {{- define "kramerius.checksum.hyperdxPod" -}}
@@ -61,6 +62,48 @@ visible to the chart; after rotating one, restart the consumers by hand.
 
 {{- define "kramerius.observability.vectorName" -}}vector{{- end }}
 {{- define "kramerius.observability.clickhouseName" -}}clickhouse{{- end }}
+{{- define "kramerius.observability.deployEventsEnabled" -}}
+{{- $o := (.Values.observability | default dict) -}}
+{{- and ($o.enabled | default false) ((($o.deployEvents | default dict).enabled) | default false) | toString -}}
+{{- end }}
+{{- define "kramerius.observability.deployImagesSql" -}}
+{{- $v := .Values -}}
+{{- $images := list
+  (dict "gateway" $v.gateway.image)
+  (dict "gateway-management-client" $v.gateway.managementClient.image)
+  (dict "gateway-redis" $v.gateway.redis.image)
+  (dict "admin-client" $v.adminClient.image)
+  (dict "agents" $v.agents.image)
+  (dict "lock-server" $v.hazelcast.image)
+  (dict "kramerius-public" $v.krameriusPublic.image)
+  (dict "kramerius-curator" $v.krameriusCurator.image)
+  (dict "process-manager" $v.processManager.image)
+  (dict "clickhouse" $v.observability.clickhouse.image)
+  (dict "vector" $v.observability.vector.image)
+  (dict "hyperdx" $v.observability.hyperdx.image)
+  (dict "mongodb" $v.observability.mongodb.image)
+  (dict "otel-collector" $v.observability.otel.collector.image)
+  (dict "mcp-clickhouse" $v.observability.mcp.image)
+  (dict "process-db-grants" (dict "repository" "postgres" "tag" "16.6-alpine"))
+  (dict "postgres" (dict "repository" $v.databases.pg.image "tag" $v.databases.pg.version)) -}}
+{{- $pairs := list -}}
+{{- range $entry := $images -}}
+  {{- range $name, $image := $entry -}}
+    {{- /* An image whose values were removed must not break the render. */ -}}
+    {{- $image = $image | default dict -}}
+    {{- $repo := $image.repository | default "" -}}
+    {{- $tag := $image.tag | default "" -}}
+    {{- if and $repo $tag -}}
+      {{- $pairs = append $pairs (printf "'%s','%s:%s'" ($name | replace "'" "''") ($repo | replace "'" "''") ($tag | replace "'" "''")) -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- range $group := ($v.workerGroups | default list) -}}
+  {{- $workerImage := include "kramerius.workerImage" (dict "group" $group "values" $v) -}}
+  {{- $pairs = append $pairs (printf "'%s','%s'" (printf "worker-%s" $group.name) ($workerImage | replace "'" "''")) -}}
+{{- end -}}
+map({{ join "," $pairs }})
+{{- end }}
 {{- define "kramerius.observability.hyperdxName" -}}hyperdx{{- end }}
 {{- define "kramerius.observability.otelCollectorName" -}}otel-collector{{- end }}
 {{- define "kramerius.observability.mcpName" -}}mcp-clickhouse{{- end }}
@@ -72,6 +115,18 @@ Requires observability.enabled as well; it has nothing to query otherwise.
 {{- define "kramerius.observability.detectionEnabled" -}}
 {{- $detection := (((.Values.observability | default dict).detection) | default dict) -}}
 {{- and ((.Values.observability | default dict).enabled | default false) ($detection.enabled | default false) | toString -}}
+{{- end }}
+
+{{- define "kramerius.observability.stalledProcessEnabled" -}}
+{{- $d := (((.Values.observability | default dict).detection) | default dict) -}}
+{{- $cfg := (($d.detectors | default dict).stalledProcess | default dict) -}}
+{{- $enabled := false -}}
+{{- if hasKey $cfg "enabled" }}{{ $enabled = $cfg.enabled }}{{ end -}}
+{{- and (eq (include "kramerius.observability.detectionEnabled" .) "true") $enabled | toString -}}
+{{- end }}
+
+{{- define "kramerius.observability.processDatabaseSecretName" -}}
+{{- (((.Values.observability | default dict).detection | default dict).processDatabaseExistingSecret | default "") | trim | default "process-detector" -}}
 {{- end }}
 
 {{/*
@@ -108,6 +163,7 @@ entry here; templates do not need a second list to drift out of sync.
   "spanFanout" (dict "file" "span-fanout" "params" (dict "week_over_week_pct" "weekOverWeekPct" "min_calls" "minCalls"))
   "newException" (dict "file" "new-exception" "params" (dict "lookback_days" "lookbackDays"))
   "upstreamSkew" (dict "file" "upstream-skew" "params" (dict "share_factor" "shareFactor" "queue_ms" "queueMs"))
+  "stalledProcess" (dict "file" "stalled-process" "params" (dict "no_progress_minutes" "noProgressMinutes" "max_running_minutes" "maxRunningMinutes"))
   | toJson -}}
 {{- end }}
 
@@ -165,6 +221,11 @@ GRANT SELECT ON default.* TO detector_reader;
 GRANT SELECT ON system.parts TO detector_reader;
 GRANT SELECT ON system.disks TO detector_reader;
 GRANT INSERT ON default.detections TO detector_reader;
+{{- if eq (include "kramerius.observability.stalledProcessEnabled" .) "true" }}
+GRANT NAMED COLLECTION ON process_manager TO detector_reader;
+GRANT CREATE TEMPORARY TABLE ON *.* TO detector_reader;
+GRANT POSTGRES ON *.* TO detector_reader;
+{{- end }}
 {{- end }}
 
 {{- define "kramerius.observability.mcpEnabled" -}}
@@ -362,6 +423,25 @@ TTL toDateTime(timestamp) + INTERVAL {{ $accessTtl }} DAY
 {{- end }}
 SETTINGS index_granularity = 8192;
 
+CREATE TABLE IF NOT EXISTS default.deploy_events
+(
+    timestamp     DateTime64(3) COMMENT 'When the Helm install or upgrade hook recorded this revision.',
+    chart_version String COMMENT 'Helm chart version.',
+    app_version   String COMMENT 'Chart application version.',
+    revision      UInt32 COMMENT 'Helm release revision.',
+    release       String COMMENT 'Helm release name.',
+    namespace     String COMMENT 'Kubernetes namespace.',
+    environment   LowCardinality(String) DEFAULT '' COMMENT 'observability.environment at deploy time.',
+    images        Map(String, String) COMMENT 'Component image references covered by the deploy marker.',
+    values_hash   String COMMENT 'SHA-256 of toYaml .Values; detects config-only revisions.'
+)
+ENGINE = MergeTree() ORDER BY timestamp;
+
+CREATE OR REPLACE VIEW default.v_deploys AS
+SELECT timestamp, release, namespace, revision, chart_version, app_version,
+       environment, images, values_hash
+FROM default.deploy_events;
+
 -- Columns added after the table was first shipped (rl_client in 1.3.3, the rest
 -- in 1.4.0). Tables created by an earlier chart version do
 -- not get them from CREATE TABLE IF NOT EXISTS above.
@@ -486,7 +566,8 @@ INSERT INTO default.schema_notes (topic, note) VALUES
     ('retention',       'access logs {{ $accessTtl }}d, traces {{ include "kramerius.observability.retentionDays" (dict "root" $root "signal" "traces") }}d, logs {{ include "kramerius.observability.retentionDays" (dict "root" $root "signal" "logs") }}d, metrics {{ include "kramerius.observability.retentionDays" (dict "root" $root "signal" "metrics") }}d. Queries reaching further back return nothing rather than an error.'),
     ('bots',            'Botnets rotate IPs and User-Agents but not their HTTP library: group nginx_access_logs by hdr_fp (or start from v_header_cohorts_1h) and look for fingerprints with many remote_addr, many organization (ASN) values, no cookie, no Sec-Fetch-* and a narrow set of endpoints. A Chrome User-Agent with an empty http_sec_ch_ua is a forged UA.'),
     ('anonymization',  'After the configured anonymization window, use uniq(remote_net) and hdr_fp to count clients; remote_addr, rl_client and http_x_forwarded_for are reset to defaults.'),
-    ('system-tables',   'system.query_log (14d) and system.parts are readable and useful for checking the cost of your own queries and total disk usage.');
+    ('system-tables',   'system.query_log (14d) and system.parts are readable and useful for checking the cost of your own queries and total disk usage.'),
+    ('deploys',         'To ask "did this start with a deploy?", compare the event time in default.v_deploys with the incident window; use v_release_compare to compare telemetry split by service.version.');
 
 -- ---------------------------------------------------------------------------
 -- Curated views. These are the tool surface an MCP client sees, so they are
