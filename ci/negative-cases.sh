@@ -41,6 +41,10 @@ expect_failure "observability without a ClickHouse password" \
   "${MAXIMAL[@]}" --set observability.clickhouse.password=
 expect_failure "observability without a HyperDX apiKey" "observability.hyperdx.apiKey is required" \
   "${MAXIMAL[@]}" --set observability.hyperdx.apiKey=
+expect_failure "ClickHouse backup without a URL" "observability.clickhouse.backup.url is required" \
+  "${MAXIMAL[@]}" --set observability.clickhouse.backup.enabled=true --set observability.clickhouse.backup.url=
+expect_failure "ClickHouse backup without S3 credentials" "observability.clickhouse.backup.accessKeyId and secretAccessKey are required" \
+  "${MAXIMAL[@]}" --set observability.clickhouse.backup.enabled=true --set observability.clickhouse.backup.url=https://s3.example.org/bucket/ch
 expect_failure "kramerius-public with the old default Tomcat password" \
   "krameriusPublic.env.TOMCAT_PASSWORD is required" \
   "${MINIMAL[@]}" --set krameriusPublic.env.TOMCAT_PASSWORD=changeme

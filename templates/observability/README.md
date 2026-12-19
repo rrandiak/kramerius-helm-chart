@@ -61,6 +61,7 @@ The gateway propagates a `traceparent` built from `$request_id`, so
 | Secret | `detection` | Detector ClickHouse password and optional webhook URL, when detection is enabled without an existing Secret |
 | PersistentVolumeClaim | `clickhouse-data` | Analytics event storage |
 | Job (hook) | `clickhouse-maintenance` | Every install and upgrade, idempotent: schema, column comments, curated views, `mcp_reader` role and `mcp` user, per-signal retention. See [ClickHouse maintenance job](#clickhouse-maintenance-job) |
+| CronJob (optional) | `clickhouse-backup` | ClickHouse-native scheduled backups to S3-compatible storage |
 | ConfigMap | `clickhouse-maintenance` | The SQL files and `clickhouse-maintenance.sh` the Job runs |
 | Job | `geoip-init` | Hook (post-install only): downloads both MMDB files on first deploy |
 | CronJob | `geoip-updater` | Monthly refresh of MMDB files (default: 5th at 04:00) |
@@ -84,6 +85,74 @@ you can still choose operator-managed components, but this chart provides an
 in-chart baseline deployment.
 
 ## Configuration
+
+### ClickHouse backups
+
+The optional backup CronJob uses the ClickHouse image already pinned in
+`observability.clickhouse.image`. It writes a full backup every
+`fullEveryDays` UTC days, anchored to Unix epoch day zero, at
+`<url>/full-<YYYYMMDD>`; all other runs are written to
+`<url>/incr-<YYYYMMDDTHHMMSSZ>` and reference that full path. These deterministic
+date-derived paths avoid
+bucket listing and marker state. Before each incremental, the Job uses
+ClickHouse's `s3` table function to check for the base backup's table metadata
+files; when none are found, the Job logs that fact and writes a full backup instead. Give the
+bucket lifecycle policy responsibility for retention; the chart never deletes
+backups.
+
+| Value | Default | Meaning |
+|---|---:|---|
+| `observability.clickhouse.backup.enabled` | `false` | Enable the CronJob |
+| `schedule` | `30 2 * * *` | Cron schedule |
+| `url` | `""` | S3-compatible bucket/prefix, without a trailing slash |
+| `existingSecret` | `""` | Optional Secret containing `access-key-id` and `secret-access-key` |
+| `accessKeyId`, `secretAccessKey` | `""` | Credentials used when no existing Secret is supplied |
+| `fullEveryDays` | `7` | Positive number of days between full backups |
+| `tables` | `[]` | Tables in `default`; empty backs up the whole `default` database |
+
+ClickHouse `BACKUP` has no query parameter mechanism for S3 credentials. The
+script writes the statement to a mode-0600 temporary query file and passes it
+with `--queries-file`; credentials are not placed in process arguments or
+printed by the script. Prefer `existingSecret` in production. Incremental
+backups depend on their corresponding full backup, so lifecycle rules must
+expire a full and its incrementals together.
+
+Restore while collectors are stopped so they do not recreate or write tables
+during the restore. Use the same endpoint and credentials as the CronJob. For
+one table, restore from the desired backup directory (the example uses an
+incremental backup; ClickHouse follows its `base_backup` chain). Full backups
+use `full-<YYYYMMDD>` and incrementals use `incr-<YYYYMMDDTHHMMSSZ>`:
+
+```sql
+RESTORE TABLE default.otel_traces
+FROM S3('https://s3.example.org/bucket/kramerius-clickhouse/incr-20261220T023000Z',
+        'ACCESS_KEY_ID', 'SECRET_ACCESS_KEY');
+```
+
+For everything in the backup:
+
+```sql
+RESTORE DATABASE default FROM S3('https://s3.example.org/bucket/kramerius-clickhouse/full-20261219',
+                                 'ACCESS_KEY_ID', 'SECRET_ACCESS_KEY');
+```
+
+Run these through `clickhouse-client` from a protected query file, not with
+credentials on the command line. Resume the collectors after the restore has
+completed and verify their tables before re-enabling traffic.
+
+### Durability
+
+Two persistent volumes are outside the NFS snapshot story:
+
+| Volume | Cost of loss |
+|---|---|
+| `clickhouse-data` | Months of telemetry disappear, including detector baselines and history used by the MCP client; it cannot be rebuilt. |
+| `gateway-redis-data` | The operator-curated `gw:state` (bans, rules and profiles) is lost. Redis now migrates RDB data to AOF on first start; see `files/gateway/redis-start.sh`. |
+
+Choose and record one approach for each: move it to a snapshotted storage
+class, use the ClickHouse backup above where supported, or explicitly accept
+the loss exposure. Redis AOF reduces the unclean-stop window but is not a
+snapshot or an off-volume backup.
 
 ### ClickStack (Vector + ClickHouse + HyperDX)
 

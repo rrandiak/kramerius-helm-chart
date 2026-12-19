@@ -128,6 +128,22 @@ observability:
       # startup before creating views over them. Views still missing after
       # that are created by the next deploy.
       tableWaitSeconds: 300
+    # Optional scheduled ClickHouse-native backups to an S3-compatible bucket.
+    # Retention is controlled by the bucket lifecycle policy.
+    backup:
+      enabled: false
+      schedule: "30 2 * * *"
+      # Base URL/prefix; each run writes into a UTC timestamp directory.
+      url: ""
+      # Secret keys: access-key-id, secret-access-key. Required with enabled.
+      existingSecret: ""
+      accessKeyId: ""
+      secretAccessKey: ""
+      # Full backups occur every N UTC days from the Unix epoch; intervening
+      # runs reference that deterministic full backup as their base.
+      fullEveryDays: 7
+      # Empty means every table in database `default`.
+      tables: []
     resources:
       requests:
         cpu: "500m"

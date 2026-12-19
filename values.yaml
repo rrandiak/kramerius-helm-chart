@@ -1112,6 +1112,16 @@ observability:
       # startup before creating views over them. Views still missing after
       # that are created by the next deploy.
       tableWaitSeconds: 300
+    # Optional ClickHouse-native scheduled backups. Disabled by default.
+    backup:
+      enabled: false
+      schedule: "30 2 * * *"
+      url: ""
+      existingSecret: ""
+      accessKeyId: ""
+      secretAccessKey: ""
+      fullEveryDays: 7
+      tables: []
     resources:
       requests:
         cpu: "500m"
