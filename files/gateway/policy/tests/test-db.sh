@@ -10,4 +10,7 @@ for _ in $(seq 1 60); do
   if "$docker_cmd" exec "$name" pg_isready -U postgres >/dev/null 2>&1; then break; fi
   sleep 1
 done
-GWCTL_TEST_DATABASE_URL="postgresql://postgres:test@127.0.0.1:${port}/policy" uv run pytest -q tests/test_integration.py
+GWCTL_AUTOBAN_PASSWORD=autoban-test \
+GWCTL_AUTOBAN_TEST_URL="postgresql://gateway_autoban:autoban-test@127.0.0.1:${port}/policy" \
+GWCTL_TEST_DATABASE_URL="postgresql://postgres:test@127.0.0.1:${port}/policy" \
+  uv run pytest -q tests/test_integration.py

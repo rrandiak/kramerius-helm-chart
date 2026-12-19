@@ -10,10 +10,11 @@ from importlib.resources import files
 from typing import Any, Iterator
 
 import psycopg
+from psycopg import sql
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def connect(url: str | None = None) -> psycopg.Connection[Any]:
@@ -36,18 +37,61 @@ def migrate(url: str | None = None) -> None:
         raise ValueError("GWCTL_DATABASE_URL or --database-url is required")
     with psycopg.connect(url) if url else psycopg.connect() as conn:
         conn.execute(files("gateway_policy").joinpath("schema.sql").read_text())
-        conn.execute(
-            "INSERT INTO schema_version(version) VALUES (%s) ON CONFLICT DO NOTHING",
-            (SCHEMA_VERSION,),
-        )
         versions = [
             r["version"] if isinstance(r, Mapping) else r[0]
             for r in conn.execute("SELECT version FROM schema_version").fetchall()
         ]
-        if versions != [SCHEMA_VERSION]:
+        if not versions:
+            conn.execute("INSERT INTO schema_version(version) VALUES (%s)", (SCHEMA_VERSION,))
+        elif versions == [SCHEMA_VERSION - 1]:
+            conn.execute("UPDATE schema_version SET version=%s", (SCHEMA_VERSION,))
+        elif versions != [SCHEMA_VERSION]:
             raise ValueError(
                 f"schema version mismatch: found {versions}, expected {SCHEMA_VERSION}"
             )
+        migrate_autoban_role(conn)
+
+
+def migrate_autoban_role(conn: Any) -> None:
+    """Provision the detector login with only the policy writes it needs."""
+    password = os.getenv("GWCTL_AUTOBAN_PASSWORD")
+    exists = conn.execute(
+        "SELECT EXISTS(SELECT FROM pg_roles WHERE rolname='gateway_autoban') AS present"
+    ).fetchone()[0]
+    if not exists:
+        conn.execute(
+            sql.SQL(
+                "CREATE ROLE {} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION"
+            ).format(sql.Identifier("gateway_autoban"))
+        )
+    conn.execute(
+        "ALTER ROLE gateway_autoban NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT"
+    )
+    if password:
+        conn.execute(
+            sql.SQL("ALTER ROLE gateway_autoban LOGIN PASSWORD {}").format(sql.Literal(password))
+        )
+    conn.execute("GRANT USAGE ON SCHEMA public TO gateway_autoban")
+    conn.execute("REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM gateway_autoban")
+    conn.execute("REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM gateway_autoban")
+    # schema_version too: the automated writer must refuse a schema it does not know,
+    # like every other client.
+    conn.execute("GRANT SELECT ON bans,allowlist,schema_version TO gateway_autoban")
+    conn.execute("GRANT INSERT ON bans,audit TO gateway_autoban")
+    conn.execute("GRANT USAGE ON SEQUENCE bans_id_seq,audit_id_seq TO gateway_autoban")
+
+
+def connect_autoban(url: str | None = None) -> psycopg.Connection[Any]:
+    """Connect as the restricted writer, with the same schema-version guard as connect()."""
+    url = url or os.getenv("GWCTL_DATABASE_URL")
+    if not url and not os.getenv("PGHOST"):
+        raise ValueError("GWCTL_DATABASE_URL or --database-url is required")
+    conn = (
+        psycopg.connect(url, row_factory=dict_row) if url else psycopg.connect(row_factory=dict_row)
+    )
+    check_version(conn)
+    conn.commit()
+    return conn
 
 
 def check_version(conn: Any) -> None:

@@ -14,11 +14,14 @@ import click
 import yaml
 from psycopg.types.json import Jsonb
 
+from .autoban import DEFAULT_LADDER, output_decision
+from .autoban import parse_ttl as parse_autoban_ttl
+from .autoban import run as run_autoban
 from .compile import compile_snapshot
 from .importer import import_state
 from .model import target, validate_policy
 from .serve import main as serve_main
-from .store import audit, connect, migrate, transaction
+from .store import audit, connect, connect_autoban, migrate, transaction
 
 
 def actor_for(value: str | None) -> str:
@@ -206,6 +209,82 @@ def snapshot(ctx: click.Context) -> None:
 @main.group()
 def ban() -> None:
     """Manage ban events."""
+
+
+@main.group()
+def autoban() -> None:
+    """Evaluate detector candidates and optionally insert automatic bans."""
+
+
+@autoban.command("run")
+@click.option("--mode", type=click.Choice(["dryrun", "enforce"]), required=True)
+@click.option("--repeat-window", default="24h", show_default=True)
+@click.option("--ladder", default=",".join(DEFAULT_LADDER), show_default=True)
+@click.option("--max-decisions-per-run", type=click.IntRange(min=0), default=20, show_default=True)
+@click.option("--max-active", type=click.IntRange(min=0), default=500, show_default=True)
+@click.option("--kill-switch", is_flag=True)
+@click.pass_context
+def autoban_run(
+    ctx: click.Context,
+    mode: str,
+    repeat_window: str,
+    ladder: str,
+    max_decisions_per_run: int,
+    max_active: int,
+    kill_switch: bool,
+) -> None:
+    """Read candidate JSON lines from stdin and emit one decision JSON line per candidate."""
+    try:
+        repeat = parse_autoban_ttl(repeat_window)
+        if repeat <= timedelta(0):
+            raise ValueError("repeat window must be positive")
+        ladder_values = tuple(part.strip() for part in ladder.split(","))
+        if not ladder_values or any(not part for part in ladder_values):
+            raise ValueError("ladder must be a comma-separated list of durations")
+        candidates = []
+        for line_number, raw in enumerate(click.get_text_stream("stdin"), 1):
+            if not raw.strip():
+                continue
+            try:
+                candidate = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"stdin line {line_number} is not valid JSON: {exc.msg}") from exc
+            if not isinstance(candidate, dict):
+                raise ValueError(f"stdin line {line_number} must be a JSON object")
+            candidates.append(candidate)
+        conn = connect_autoban(ctx.obj["database_url"])
+        try:
+            decisions = run_autoban(
+                conn,
+                candidates,
+                mode=mode,
+                repeat_window=repeat,
+                ladder=ladder_values,
+                max_decisions=max_decisions_per_run,
+                max_active=max_active,
+                kill_switch=kill_switch,
+            )
+        finally:
+            conn.close()
+        if any("max-decisions-per-run exceeded" == d["reason"] for d in decisions):
+            click.echo("FUSE max-decisions-per-run exceeded; no decisions enforced", err=True)
+        if any("max-active exceeded" == d["reason"] for d in decisions):
+            click.echo("FUSE max-active exceeded; no decisions enforced", err=True)
+        if any("kill switch enabled" == d["reason"] for d in decisions):
+            click.echo("FUSE kill switch enabled; no decisions enforced", err=True)
+        for decision in decisions:
+            click.echo(output_decision(decision, mode))
+        counts = {
+            action: sum(d["action"] == action for d in decisions)
+            for action in ("record", "ban", "throttle", "skipped")
+        }
+        click.echo(
+            f"SUMMARY total={len(decisions)} record={counts['record']} ban={counts['ban']} "
+            f"throttle={counts['throttle']} skipped={counts['skipped']}",
+            err=True,
+        )
+    except Exception as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 @ban.command("add")

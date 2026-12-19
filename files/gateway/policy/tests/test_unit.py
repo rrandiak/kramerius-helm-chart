@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from gateway_policy.autoban import DEFAULT_LADDER, parse_ttl, select_decisions
 from gateway_policy.compile import compile_rows
 from gateway_policy.model import target, validate_policy
 from gateway_policy.serve import command_response, slack_verify
@@ -19,6 +20,116 @@ def test_targets_validate_exclusive_and_canonical():
         target("not-cidr")
     with pytest.raises(ValueError):
         target(None, "bad")
+
+
+def _candidate(target="8.8.8.8/32", target_type="cidr"):
+    return {
+        "target": target,
+        "target_type": target_type,
+        "kind": "ban",
+        "detector": "auto-ban",
+        "identity": "crawler",
+        "evidence": {"rejected_429": 120},
+        "query": "SELECT 1",
+    }
+
+
+def _select(candidate, histories=None, allowlist=None, active=None, **options):
+    now = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    config = {
+        "now": now,
+        "repeat_window": timedelta(hours=24),
+        "ladder": DEFAULT_LADDER,
+        "mode": "enforce",
+        "kill_switch": False,
+        "max_decisions": 20,
+        "max_active": 500,
+        "active_auto": 0,
+    }
+    config.update(options)
+    return select_decisions(
+        [candidate],
+        histories or {},
+        allowlist or [],
+        active or set(),
+        **config,
+    )[0]
+
+
+def test_autoban_ladder_selects_steps_and_ttls_with_repeating_last_step():
+    now = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    candidate = _candidate()
+    assert _select(candidate)["action"] == "record"
+    history = {("cidr", candidate["target"]): [{"created_at": now}] * 3}
+    fourth = _select(candidate, histories=history)
+    assert fourth["step"] == 3
+    assert fourth["ttl"] == "24h"
+    assert parse_ttl(fourth["ttl"]) == timedelta(hours=24)
+    assert (
+        _select(candidate, histories={("cidr", candidate["target"]): [{"created_at": now}] * 5})[
+            "step"
+        ]
+        == 3
+    )
+
+
+def test_autoban_repeat_window_includes_boundary_and_excludes_older_history():
+    now = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    key = ("cidr", "8.8.8.8/32")
+    boundary = {key: [{"created_at": now - timedelta(hours=24)}]}
+    outside = {key: [{"created_at": now - timedelta(hours=24, microseconds=1)}]}
+    assert _select(_candidate(), histories=boundary)["step"] == 1
+    assert _select(_candidate(), histories=outside)["step"] == 0
+
+
+def test_autoban_fuses_skip_all_escalations():
+    now = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    candidates = [_candidate("8.8.8.8/32"), _candidate("1.1.1.1/32")]
+    history = {
+        (candidate["target_type"], candidate["target"]): [{"created_at": now}]
+        for candidate in candidates
+    }
+    fused = select_decisions(
+        candidates,
+        history,
+        [],
+        set(),
+        now=now,
+        repeat_window=timedelta(hours=24),
+        ladder=DEFAULT_LADDER,
+        mode="enforce",
+        kill_switch=False,
+        max_decisions=1,
+        max_active=500,
+        active_auto=0,
+    )
+    assert [row["action"] for row in fused] == ["skipped", "skipped"]
+    assert all(row["reason"] == "max-decisions-per-run exceeded" for row in fused)
+    active_fused = _select(candidates[0], histories=history, max_active=1, active_auto=1)
+    assert active_fused["action"] == "skipped"
+    assert active_fused["reason"] == "max-active exceeded"
+
+
+def test_autoban_kill_switch_allowlist_and_active_target():
+    now = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    key = ("cidr", "8.8.8.8/32")
+    history = {key: [{"created_at": now}]}
+    assert (
+        _select(_candidate(), histories=history, kill_switch=True)["reason"]
+        == "kill switch enabled"
+    )
+    assert (
+        _select(_candidate(), allowlist=[{"target_cidr": "8.8.8.0/24"}])["reason"] == "allowlisted"
+    )
+    assert _select(_candidate(), active={key})["reason"] == "active ban already exists"
+    fp = "a" * 32
+    assert _select(_candidate(fp, "fp"), allowlist=[{"target_fp": fp}])["reason"] == "allowlisted"
+
+
+def test_autoban_excludes_private_addresses_and_accepts_fingerprint():
+    assert _select(_candidate("10.0.0.1/32"))["reason"] == "private address"
+    assert _select(_candidate("fd00::/64"))["reason"] == "private address"
+    assert _select(_candidate("b" * 32, "fp"))["action"] == "record"
 
 
 def test_apply_yaml_rejects_unknown_fields():

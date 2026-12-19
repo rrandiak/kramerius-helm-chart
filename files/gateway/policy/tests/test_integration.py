@@ -18,6 +18,7 @@ from gateway_policy.importer import import_state
 from gateway_policy.store import SCHEMA_VERSION, migrate
 
 URL = os.environ.get("GWCTL_TEST_DATABASE_URL")
+AUTOBAN_URL = os.environ.get("GWCTL_AUTOBAN_TEST_URL")
 pytestmark = [
     pytest.mark.skipif(not URL, reason="test-db provides Postgres"),
     pytest.mark.timeout(60),
@@ -193,9 +194,118 @@ def test_import_refuses_nonempty_and_each_mutation_has_audit(db):
 def test_schema_version_mismatch_is_clear(db):
     from gateway_policy.store import check_version
 
+    check_version(db)
     db.execute("UPDATE schema_version SET version=999")
     with pytest.raises(ValueError, match="schema version mismatch"):
         check_version(db)
+
+
+@pytest.mark.skipif(not AUTOBAN_URL, reason="test-db provisions gateway_autoban")
+def test_autoban_role_dryrun_enforce_ladder_and_privileges(db):
+    candidate = {
+        "target": "8.8.8.8/32",
+        "target_type": "cidr",
+        "kind": "ban",
+        "detector": "auto-ban",
+        "identity": "crawler",
+        "evidence": {"rejected_429": 120},
+        "query": "SELECT 1",
+    }
+    with db.transaction():
+        db.execute(
+            "INSERT INTO bans(target_cidr,reason,source,created_by,expires_at) "
+            "VALUES('8.8.8.8/32','expired history','auto','autoban',now()-interval '1 minute')"
+        )
+
+    before = db.execute("SELECT count(*) FROM bans").fetchone()[0]
+    dryrun = CliRunner().invoke(
+        main,
+        ["--database-url", AUTOBAN_URL, "autoban", "run", "--mode", "dryrun"],
+        input=json.dumps(candidate) + "\n",
+    )
+    assert dryrun.exit_code == 0, dryrun.output
+    dry_line = json.loads(next(line for line in dryrun.output.splitlines() if line.startswith("{")))
+    assert dry_line["action"] == "ban" and dry_line["mode"] == "dryrun"
+    assert db.execute("SELECT count(*) FROM bans").fetchone()[0] == before
+
+    for expected_step, expected_ttl in ((1, timedelta(hours=1)), (2, timedelta(hours=6))):
+        enforced = CliRunner().invoke(
+            main,
+            ["--database-url", AUTOBAN_URL, "autoban", "run", "--mode", "enforce"],
+            input=json.dumps(candidate) + "\n",
+        )
+        assert enforced.exit_code == 0, enforced.output
+        line = json.loads(
+            next(line for line in enforced.output.splitlines() if line.startswith("{"))
+        )
+        assert line["action"] == "ban" and line["step"] == expected_step
+        row = db.execute(
+            "SELECT extract(epoch from (expires_at-created_at)) FROM bans WHERE source='auto' "
+            "AND target_cidr='8.8.8.8/32' AND expires_at>now() ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        assert abs(float(row[0]) - expected_ttl.total_seconds()) < 2
+        if expected_step == 1:
+            db.execute(
+                "UPDATE bans SET expires_at=now()-interval '1 second' "
+                "WHERE source='auto' AND target_cidr='8.8.8.8/32' AND expires_at>now()"
+            )
+
+    assert db.execute("SELECT count(*) FROM audit WHERE actor='autoban'").fetchone()[0] == 2
+    with psycopg.connect(AUTOBAN_URL, autocommit=True) as restricted:
+        assert restricted.execute("SELECT count(*) FROM bans").fetchone()[0] >= 3
+        assert restricted.execute("SELECT count(*) FROM allowlist").fetchone()[0] == 0
+        for statement in (
+            "UPDATE bans SET reason='nope'",
+            "DELETE FROM bans",
+            "SELECT * FROM rules",
+        ):
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                restricted.execute(statement)
+
+
+@pytest.mark.skipif(not AUTOBAN_URL, reason="test-db provisions gateway_autoban")
+def test_autoban_cli_emits_json_per_candidate_and_fuses_without_writes(db):
+    candidates = []
+    for address in ("8.8.8.8", "1.1.1.1"):
+        candidates.append(
+            {
+                "target": f"{address}/32",
+                "target_type": "cidr",
+                "kind": "ban",
+                "detector": "auto-ban",
+                "identity": "crawler",
+                "evidence": {"429": 120},
+                "query": "SELECT 1",
+            }
+        )
+    with db.transaction():
+        for item in candidates:
+            db.execute(
+                "INSERT INTO bans(target_cidr,reason,source,created_by,expires_at) "
+                "VALUES(%s,'expired history','auto','autoban',now()-interval '1 minute')",
+                (item["target"],),
+            )
+    before = db.execute("SELECT count(*) FROM bans").fetchone()[0]
+    result = CliRunner().invoke(
+        main,
+        [
+            "--database-url",
+            AUTOBAN_URL,
+            "autoban",
+            "run",
+            "--mode",
+            "enforce",
+            "--max-decisions-per-run",
+            "1",
+        ],
+        input="".join(json.dumps(item) + "\n" for item in candidates),
+    )
+    assert result.exit_code == 0, result.output
+    lines = [line for line in result.output.splitlines() if line.startswith("{")]
+    assert len(lines) == 2
+    assert all(json.loads(line)["action"] == "skipped" for line in lines)
+    assert "FUSE max-decisions-per-run exceeded" in result.output
+    assert db.execute("SELECT count(*) FROM bans").fetchone()[0] == before
 
 
 def test_compile_is_independent_of_the_connection_row_factory(db):
