@@ -421,6 +421,23 @@ The title is chosen at random from `gateway-openresty-errors` key `429.titles` (
 
 `error429Info` provides per-deployment informational text (e.g. contact details). `error429IncludeLimits` controls whether the limits table is included in the response.
 
+Automatic policy decisions are enforced from the compiled policy snapshot. An active
+`source: auto, kind: ban` decision returns this same 429 response with `Retry-After`
+set to its remaining lifetime and a temporary restriction notice. Operator bans
+remain 403. A `source: auto, kind: throttle` fingerprint decision applies its own
+GCRA request limit, shared between replicas through peer sync. Its response is 429
+when the limit is reached.
+
+| Value | Default | Description |
+|---|---:|---|
+| `gateway.autoBan.throttle.maxRequests` | `30` | Requests allowed per throttled fingerprint in the configured window |
+| `gateway.autoBan.throttle.windowSeconds` | `60` | Window for the fingerprint throttle |
+
+These settings affect active throttle decisions published by the policy store;
+they do not create decisions. Automatic bans require an expiry for a meaningful
+`Retry-After`; malformed or absent expiries remain enforced fail-closed and use a
+60-second response hint.
+
 ```yaml
 gateway:
   error429Info: ""               # e.g. "Contact support@example.com to request higher limits."

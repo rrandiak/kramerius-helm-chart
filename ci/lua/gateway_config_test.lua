@@ -79,4 +79,25 @@ poll()
 check("a new version replaces the previous config", config.get() ~= before
   and #config.get().global_rules == 0)
 
+package.loaded.ratelimit_config.policy_store = true
+config.get = function() return nil end
+local policy = config.preprocess({
+  bans = {
+    cidrs = {
+      { target = "198.51.100.1/32", source = "auto", kind = "ban",
+        expires_at = "2099-01-01T00:00:00Z" },
+      { target = "198.51.100.2/32", source = "operator", kind = "ban",
+        expires_at = "2000-01-01T00:00:00Z" },
+    },
+    fingerprints = {
+      { target = "0123456789abcdef0123456789abcdef", source = "auto",
+        kind = "throttle", expires_at = "2099-01-01T00:00:00Z" },
+    },
+  },
+})
+check("policy snapshot keeps active ban metadata and filters expired entries",
+  #policy.ban_entries == 1 and policy.ban_entries[1].source == "auto"
+    and policy.ban_fingerprints["0123456789abcdef0123456789abcdef"].kind == "throttle"
+    and #policy.bans == 1)
+
 if failures > 0 then os.exit(1) end

@@ -38,6 +38,14 @@ local active = common.active_ban_targets({
 }, now)
 check("bans: permanent, unexpired and unreadable are enforced; expired is not",
   table.concat(active, ",") == "192.0.2.1/32,192.0.2.3/32,192.0.2.4/32")
+local metadata = common.active_bans({
+  { target = "192.0.2.1/32", source = "auto", kind = "ban",
+    expires_at = "2099-01-01T00:00:00Z" },
+  { target = "192.0.2.2/32", source = "auto", kind = "ban",
+    expires_at = "2000-01-01T00:00:00Z" },
+}, now)
+check("active ban filtering preserves decision metadata", #metadata == 1
+  and metadata[1].source == "auto" and metadata[1].kind == "ban")
 
 local terms = '<https://www.example.org/terms>; rel="terms-of-service"'
 check("link: added when the upstream sent none", common.with_link(nil, terms) == terms)

@@ -50,14 +50,28 @@ function _M.preprocess(raw)
     for _, item in ipairs((raw.bans or {}).cidrs or {}) do table.insert(bans, item) end
     local fingerprints = {}
     for _, item in ipairs((raw.bans or {}).fingerprints or {}) do
-      local expires = item.expires_at
-      local epoch = expires and common.iso_to_epoch(expires)
-      if not epoch or epoch > ngx.time() then fingerprints[item.target] = true end
+      table.insert(fingerprints, item)
+    end
+    bans = common.active_bans(bans, ngx.time())
+    fingerprints = common.active_bans(fingerprints, ngx.time())
+    local ban_targets = {}
+    for _, item in ipairs(bans) do ban_targets[#ban_targets + 1] = item.target end
+    local fingerprint_bans = {}
+    local function priority(item)
+      if item.source == "operator" then return 3 end
+      if item.kind == "ban" then return 2 end
+      return 1
+    end
+    for _, item in ipairs(fingerprints) do
+      local old = fingerprint_bans[item.target]
+      if not old or priority(item) > priority(old) then
+        fingerprint_bans[item.target] = item
+      end
     end
     local allow = raw.allowlist or {}
     return {
-      peak = raw.peak, bans = common.active_ban_targets(bans, ngx.time()),
-      ban_fingerprints = fingerprints, profiles = raw.profiles or {},
+      peak = raw.peak, bans = ban_targets, ban_entries = bans,
+      ban_fingerprints = fingerprint_bans, profiles = raw.profiles or {},
       global_rules = raw.global_rules or {}, profile_rules = raw.profile_rules or {},
       needs_username = raw.needs_username or false,
       allowlist = { cidrs = allow.cidrs or {}, fingerprints = allow.fingerprints or {} },

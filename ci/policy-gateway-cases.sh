@@ -94,6 +94,11 @@ export GWCTL_REDIS_URL=redis://gateway-redis.kramerius.svc.cluster.local:6379/0
 ban_fp="$(python3 -c 'import hashlib; print(hashlib.md5(b"accept,user-agent|application/x-fp-ban-test||").hexdigest())')"
 "$DOCKER" run --rm --network "$NETWORK" -e GWCTL_DATABASE_URL -e GWCTL_REDIS_URL \
   "$POLICY_IMAGE" ban add --fp "$ban_fp" --reason "fingerprint test" >/dev/null
+auto_fp="$(python3 -c 'import hashlib; print(hashlib.md5(b"accept,user-agent|application/x-fp-auto-ban||").hexdigest())')"
+throttle_fp="$(python3 -c 'import hashlib; print(hashlib.md5(b"accept,user-agent|application/x-fp-throttle||").hexdigest())')"
+# B1a (gwctl autoban run) is not on this base; seed the same policy rows directly.
+"$DOCKER" exec "$PG" psql -U gateway -d gateway -v ON_ERROR_STOP=1 -c \
+  "INSERT INTO bans(target_cidr,reason,source,kind,created_by,expires_at) VALUES('198.51.100.20/32','automatic test','auto','ban','ci',now()+interval '5 minutes'); INSERT INTO bans(target_fp,reason,source,kind,created_by,expires_at) VALUES('$auto_fp','automatic fingerprint test','auto','ban','ci',now()+interval '5 minutes'),('$throttle_fp','automatic throttle test','auto','throttle','ci',now()+interval '5 minutes');" >/dev/null
 "$DOCKER" run --rm --network "$NETWORK" -e GWCTL_DATABASE_URL -e GWCTL_REDIS_URL \
   "$POLICY_IMAGE" publish --force >/dev/null
 
@@ -101,6 +106,7 @@ helm template policy "$CHART_ROOT" -f "$CHART_ROOT/values.minimal.yaml" \
   -f "$CHART_ROOT/ci/values.ci.yaml" --set networking.enabled=false \
   --set gateway.managementClient.enabled=false --set gateway.policyStore.enabled=true \
   --set 'gateway.trustedProxyCidrs={0.0.0.0/0}' \
+  --set gateway.autoBan.throttle.maxRequests=2 --set gateway.autoBan.throttle.windowSeconds=60 \
   >"$WORK/manifest.yaml"
 python3 "$CHART_ROOT/ci/manifests.py" extract "$WORK/manifest.yaml" "$WORK/rendered" \
   nginx.conf '*.lua' 429.body 429.titles
@@ -134,6 +140,20 @@ for _ in $(seq 1 60); do curl -fsS "http://127.0.0.1:$PORT/_gw/healthz" >/dev/nu
 expect_code "CIDR ban blocks the gateway request" 403 / -H 'X-Forwarded-For: 198.51.100.10'
 expect_code "fingerprint ban blocks the gateway request" 403 / -H 'Accept: application/x-fp-ban-test' -H 'User-Agent: curl/8.0' -H 'X-Forwarded-For: 198.51.100.11'
 expect_code "an unbanned fingerprint from the same address passes" 200 / -H 'User-Agent: curl/8.0' -H 'X-Forwarded-For: 198.51.100.11'
+expect_code "automatic CIDR ban returns 429" 429 / -H 'X-Forwarded-For: 198.51.100.20'
+auto_headers="$(curl -sS -D - -o "$WORK/auto-ban.body" -H 'Accept: application/x-fp-auto-ban' -H 'User-Agent: curl/8.0' -H 'X-Forwarded-For: 198.51.100.21' "http://127.0.0.1:$PORT/")"
+auto_retry="$(printf '%s\n' "$auto_headers" | awk 'tolower($1)=="retry-after:" {gsub("\\r", "", $2); print $2}')"
+if [[ "$auto_retry" =~ ^[0-9]+$ ]] && (( auto_retry > 0 && auto_retry <= 300 )) \
+    && rg -q 'temporary automatic restriction' "$WORK/auto-ban.body"; then
+  echo "ok   automatic fingerprint ban returns 429 with Retry-After and temporary notice"
+else
+  echo "FAIL automatic fingerprint ban headers/body: Retry-After='$auto_retry'"
+  failed=1
+fi
+expect_code "automatic throttle permits the configured burst" 200 / -H 'Accept: application/x-fp-throttle' -H 'User-Agent: curl/8.0' -H 'X-Forwarded-For: 198.51.100.22'
+expect_code "automatic throttle permits its second configured request" 200 / -H 'Accept: application/x-fp-throttle' -H 'User-Agent: curl/8.0' -H 'X-Forwarded-For: 198.51.100.22'
+expect_code "automatic throttle rejects beyond its configured limit" 429 / -H 'Accept: application/x-fp-throttle' -H 'User-Agent: curl/8.0' -H 'X-Forwarded-For: 198.51.100.22'
+expect_code "another fingerprint is unaffected by automatic throttle" 200 / -H 'Accept: application/x-fp-throttle-other' -H 'User-Agent: curl/8.0' -H 'X-Forwarded-For: 198.51.100.22'
 
 allow_code="$(http_code /allow-limit -H 'Accept: */*' -H 'User-Agent: policy-check' -H 'X-Forwarded-For: 203.0.113.8')"
 allow_code2="$(http_code /allow-limit -H 'Accept: */*' -H 'User-Agent: policy-check' -H 'X-Forwarded-For: 203.0.113.8')"

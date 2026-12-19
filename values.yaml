@@ -167,6 +167,11 @@ gateway:
   # expiry existed have none and stay permanent.
   bans:
     defaultTtl: 24h
+  # Per-fingerprint GCRA limit applied to active automatic throttle decisions.
+  autoBan:
+    throttle:
+      maxRequests: 30
+      windowSeconds: 60
   # Rate-limit rules, download quotas and bans are runtime state in Redis
   # (gw:state), managed through the gateway management client — not values.
   # The former rateLimits / downloadLimits / rateLimitWhitelist keys were never

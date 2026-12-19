@@ -369,6 +369,25 @@ function _M.active_ban_targets(bans, now)
   return targets
 end
 
+-- Policy snapshots carry decision metadata which the request path needs for
+-- the response. Keep each active row intact; an unreadable expiry stays
+-- enforced just as it does for the legacy target-only list.
+function _M.active_bans(bans, now)
+  local active = {}
+  for _, ban in ipairs(bans or {}) do
+    local expires = ban.expires_at
+    local expires_epoch = expires and _M.iso_to_epoch(expires)
+    if expires and not expires_epoch then
+      ngx.log(ngx.WARN, "gateway: unreadable expires_at '", tostring(expires),
+        "' on ban ", tostring(ban.target), "; enforcing it")
+    end
+    if not expires_epoch or expires_epoch > now then
+      table.insert(active, ban)
+    end
+  end
+  return active
+end
+
 -- True when any profile matches by username. The username comes from a blocking
 -- HTTP lookup against Kramerius per uncached token, so the gateway makes that
 -- call only while some profile could use the answer.

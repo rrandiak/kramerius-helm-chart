@@ -119,6 +119,15 @@ gateway:
   bans:
     defaultTtl: 24h
 
+  # A `kind: throttle` automatic decision limits its fingerprint through GCRA;
+  # each fingerprint has its own counter, synchronized between gateway replicas.
+  autoBan:
+    throttle:
+      # Strict sustained request rate for a throttled fingerprint.
+      maxRequests: 30
+      # Window used with maxRequests. Defaults produce 30 requests per minute.
+      windowSeconds: 60
+
   # Session affinity — sticky routing to kramerius pods based on client IP.
   # The gateway resolves headless service DNS to discover pod IPs, then uses
   # rendezvous hashing on the real client IP (from X-Forwarded-For) to pin

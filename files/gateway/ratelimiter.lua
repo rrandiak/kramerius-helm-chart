@@ -124,11 +124,13 @@ local function build_partial_429(cfg, profile_name)
   return TMPL:gsub("__LIMITS_BLOCK__", build_limits_block(cfg, profile_name))
 end
 
-local function build_429(cfg, profile_name)
+local function build_429(cfg, profile_name, notice)
   ensure_templates_loaded()
   local partial = gw_config.get_partial_429(profile_name, build_partial_429)
   local idx = (ngx.shared.rate_misc:incr("t429_idx", 1, 0) - 1) % #TITLES + 1
-  return partial:gsub("__TITLE__", TITLES[idx])
+  local body = partial:gsub("__TITLE__", TITLES[idx])
+  if notice then body = body .. "\n" .. notice .. "\n" end
+  return body
 end
 
 -- ── GCRA ─────────────────────────────────────────────────────────────────────
@@ -212,12 +214,57 @@ function _M.on_access()
   end
 
   -- 1. ban check
-  if is_banned(req_ip, cfg.bans) then
+  if not cfg.ban_entries and is_banned(req_ip, cfg.bans) then
     ngx.exit(403)
     return
   end
-  if cfg.ban_fingerprints and cfg.ban_fingerprints[fp] then
+
+  -- Policy-store bans retain their decision metadata. Human bans remain a
+  -- plain 403; a temporary automatic ban is a rate-limit response whose
+  -- Retry-After points at the decision's actual expiry.
+  local fingerprint_ban = cfg.ban_fingerprints and cfg.ban_fingerprints[fp]
+  if type(fingerprint_ban) == "table" and fingerprint_ban.source == "auto"
+      and fingerprint_ban.kind == "throttle" then
+    -- Handled below after the access identity is established.
+  elseif type(fingerprint_ban) == "table" and fingerprint_ban.source == "auto"
+      and fingerprint_ban.kind == "ban" then
+    local expires = fingerprint_ban.expires_at and common.iso_to_epoch(fingerprint_ban.expires_at)
+    local retry_after = expires and math.max(1, math.ceil(expires - ngx.time())) or 60
+    ngx.var.actor = "autoban"
+    ngx.status = 429
+    ngx.header["Content-Type"] = "text/plain; charset=utf-8"
+    ngx.header["Retry-After"] = tostring(retry_after)
+    ngx.say(build_429(cfg, nil, "This is a temporary automatic restriction."))
+    ngx.exit(429)
+    return
+  elseif fingerprint_ban then
     ngx.exit(403)
+    return
+  end
+
+  local cidr_ban
+  for _, entry in ipairs(cfg.ban_entries or {}) do
+    if entry.target and common.ip_in_cidrs(req_ip, { entry.target }) then
+      if not cidr_ban or entry.source == "operator"
+          or (cidr_ban.source == "auto" and entry.kind == "ban"
+            and cidr_ban.kind == "throttle") then
+        cidr_ban = entry
+      end
+    end
+  end
+  if cidr_ban then
+    if cidr_ban.source == "auto" and cidr_ban.kind == "ban" then
+      local expires = cidr_ban.expires_at and common.iso_to_epoch(cidr_ban.expires_at)
+      local retry_after = expires and math.max(1, math.ceil(expires - ngx.time())) or 60
+      ngx.var.actor = "autoban"
+      ngx.status = 429
+      ngx.header["Content-Type"] = "text/plain; charset=utf-8"
+      ngx.header["Retry-After"] = tostring(retry_after)
+      ngx.say(build_429(cfg, nil, "This is a temporary automatic restriction."))
+      ngx.exit(429)
+    else
+      ngx.exit(403)
+    end
     return
   end
 
@@ -239,6 +286,27 @@ function _M.on_access()
   ngx.ctx.rl_identity = identity
   ngx.ctx.rl_profile  = profile_name
   ngx.var.actor       = profile_name or ""
+
+  if type(fingerprint_ban) == "table" and fingerprint_ban.source == "auto"
+      and fingerprint_ban.kind == "throttle" then
+    local throttle = RC.auto_ban and RC.auto_ban.throttle or {}
+    local max_requests = throttle.max_requests or 30
+    local window_seconds = throttle.window_seconds or 60
+    local allowed, retry_after = gcra_check(
+      ngx.shared.gateway_rl, "autoban:throttle:" .. fp,
+      ngx.now(), window_seconds / max_requests,
+      (max_requests - 1) * window_seconds / max_requests,
+      window_seconds * 2, "rl")
+    ngx.var.actor = "autoban-throttle"
+    if not allowed then
+      ngx.status = 429
+      ngx.header["Content-Type"] = "text/plain; charset=utf-8"
+      ngx.header["Retry-After"] = tostring(retry_after)
+      ngx.say(build_429(cfg, profile_name))
+      ngx.exit(429)
+      return
+    end
+  end
 
   if rule then
     local is_peak = is_peak_hour(cfg.peak, os.date("*t").hour)

@@ -50,8 +50,14 @@ Consumed by gateway_config.lua, ratelimiter.lua and peer_sync.lua.
 {{- $ur := .Values.gateway.userResolution | default dict -}}
 {{- $rd := .Values.gateway.redis | default dict -}}
 {{- $ps := .Values.gateway.policyStore | default dict -}}
+{{- $ab := .Values.gateway.autoBan | default dict -}}
+{{- $throttle := $ab.throttle | default dict -}}
 return {
   policy_store = {{ $ps.enabled | default false }},
+  auto_ban = { throttle = {
+    max_requests = {{ $throttle.maxRequests | default 30 }},
+    window_seconds = {{ $throttle.windowSeconds | default 60 }},
+  } },
   rl_burst  = {{ $rl.rlBurst | default 0.5 }},
   dl_burst  = {{ $rl.dlBurst | default 0.5 }},
   poll_secs = {{ .Values.gateway.pollIntervalSeconds | default 5 }},
