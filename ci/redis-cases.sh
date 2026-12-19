@@ -33,6 +33,8 @@ cleanup() {
   "$DOCKER" volume rm -f "$VOLUME" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 cleanup
 
 # start_redis <redis.conf> <command...>

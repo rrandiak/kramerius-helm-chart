@@ -25,6 +25,8 @@ python3 "$CHART_ROOT/ci/manifests.py" extract "$WORK_DIR/manifest.yaml" "$WORK_D
 
 cleanup() { "$DOCKER" rm -f "$CONTAINER" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 cleanup
 
 "$DOCKER" run -d --name "$CONTAINER" -p "127.0.0.1:$PORT:80" \

@@ -15,6 +15,8 @@ readonly ADMIN_PASSWORD="ci-admin"
 readonly DETECTOR_PASSWORD="ci-detector"
 readonly SLO_TARGET="0.9"
 readonly BURN_RATE="1"
+readonly WEBHOOK_IMAGE="python:3.13.2-alpine"
+readonly POSTGRES_IMAGE="postgres:16.6-alpine"
 readonly IMAGE="$(python3 - "$CHART_ROOT/values.yaml" <<'PY'
 import sys, yaml
 image = yaml.safe_load(open(sys.argv[1]))["observability"]["clickhouse"]["image"]
@@ -28,6 +30,8 @@ cleanup() {
   rm -rf "$RUN_DIR"
 }
 trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 
 mkdir -p "$RUN_DIR/record"
 failed=0
@@ -173,12 +177,12 @@ expect "DNS candidate query skips the preceding 24 hours" yes "$(grep -Fq 'INTER
 "$DOCKER" run -d --name "$WEBHOOK" --network "$NETWORK" \
   -v "$RUN_DIR/record:/record" \
   -v "$CHART_ROOT/ci/fixtures/detection-webhook.py:/webhook.py:ro" \
-  python:3.13.2-alpine python /webhook.py >/dev/null
+  "$WEBHOOK_IMAGE" python /webhook.py >/dev/null
 "$DOCKER" run -d --name "$POSTGRES" --network "$NETWORK" \
   -e POSTGRES_DB=process -e POSTGRES_USER=process -e POSTGRES_PASSWORD=ci-process-owner \
   -v "$CHART_ROOT/ci/fixtures/stalled-process.sql:/docker-entrypoint-initdb.d/01-process.sql:ro" \
   -v "$SQL_DIR/process-db-grants.sh:/grants.sh:ro" \
-  postgres:16.6-alpine >/dev/null
+  "$POSTGRES_IMAGE" >/dev/null
 cat >"$RUN_DIR/process-manager.xml" <<'XML'
 <clickhouse><named_collections><process_manager>
   <host>kramerius-detection-postgres-REPLACE</host><port>5432</port>

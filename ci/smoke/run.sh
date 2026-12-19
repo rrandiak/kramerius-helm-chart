@@ -6,6 +6,7 @@ RUN_DIR="$CHART_ROOT/.run/smoke"
 KIND_BIN="$CHART_ROOT/.run/bin/kind"
 KIND_VERSION="v0.27.0"
 NODE_IMAGE="kindest/node:v1.31.4"
+readonly CURL_IMAGE="curlimages/curl:8.11.1"
 GATEWAY_API_VERSION="v1.2.1"
 CNPG_VERSION="v1.25.0"
 CLUSTER="khc-smoke-$$"
@@ -32,6 +33,8 @@ cleanup() {
   "$KIND_BIN" delete cluster --name "$CLUSTER" --kubeconfig "$KUBECONFIG" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 trap 'status=$?; echo "FAIL smoke: line ${LINENO} (exit ${status})" >&2; exit "$status"' ERR
 
 sample_memory() {
@@ -86,7 +89,7 @@ for name in otel-collector hyperdx mcp-clickhouse; do
 done
 sample_memory
 
-kubectl apply --server-side --field-manager=khc-smoke -f - <<'YAML'
+kubectl apply --server-side --field-manager=khc-smoke -f - <<YAML
 apiVersion: v1
 kind: Pod
 metadata:
@@ -98,7 +101,7 @@ spec:
   restartPolicy: Never
   containers:
     - name: curl
-      image: curlimages/curl:8.11.1
+      image: $CURL_IMAGE
       command: ["sh", "-c", "sleep 3600"]
       env:
         - name: MCP_TOKEN

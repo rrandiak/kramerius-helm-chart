@@ -101,6 +101,8 @@ JSON
 runtime_container="kramerius-vector-no-geoip-$$"
 cleanup_vector() { "$DOCKER" rm -f "$runtime_container" >/dev/null 2>&1 || true; }
 trap cleanup_vector EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 cleanup_vector
 if "$DOCKER" run -d --name "$runtime_container" \
     -v "$CONFIG_DIR/vector-no-geoip-runtime.yaml:/cfg/vector.yaml:ro" \

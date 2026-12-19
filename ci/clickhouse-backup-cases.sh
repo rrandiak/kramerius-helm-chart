@@ -22,12 +22,15 @@ cleanup() {
   "$DOCKER" network rm "$NETWORK" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+readonly RCLONE_IMAGE="docker.io/rclone/rclone:1.71.2"
 
 mkdir -p "$RENDER_DIR"
 mkdir -p "$RENDER_DIR/rclone-data"
 if [ -d "$RENDER_DIR/rclone-data/backups" ]; then
   "$DOCKER" run --rm --user "$(id -u):$(id -g)" -v "$RENDER_DIR/rclone-data:/data" \
-    docker.io/rclone/rclone:1.71.2 purge /data/backups
+    "$RCLONE_IMAGE" purge /data/backups
 fi
 helm template kramerius "$CHART_ROOT" -f "$CHART_ROOT/values.maximal.yaml" \
   -f "$CHART_ROOT/ci/values.ci.yaml" \
@@ -61,7 +64,7 @@ PY
 # As the invoking user, so the bucket files it writes into the worktree can be deleted
 # without root (a removed worktree otherwise leaves root-owned files behind).
 "$DOCKER" run -d --name "$RCLONE" --network "$NETWORK" --network-alias rclone \
-  --user "$(id -u):$(id -g)" -v "$RENDER_DIR/rclone-data:/data" docker.io/rclone/rclone:1.71.2 \
+  --user "$(id -u):$(id -g)" -v "$RENDER_DIR/rclone-data:/data" "$RCLONE_IMAGE" \
   serve s3 --auth-key "ci-access,$S3_PASSWORD" --addr :9000 /data >/dev/null
 "$DOCKER" exec "$RCLONE" mkdir -p /data/backups
 "$DOCKER" run -d --name "$CH" --network "$NETWORK" \

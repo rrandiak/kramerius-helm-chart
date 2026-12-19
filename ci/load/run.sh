@@ -35,6 +35,8 @@ cleanup() {
   "$DOCKER" network rm "$NETWORK" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 
 scenario_path="${LOAD_SCENARIO:-all}"
 case "$scenario_path" in

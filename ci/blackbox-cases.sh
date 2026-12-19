@@ -5,6 +5,7 @@ set -euo pipefail
 
 readonly CHART_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 readonly DOCKER="${DOCKER:-$(command -v podman 2>/dev/null || command -v docker)}"
+readonly PYTHON_IMAGE="python:3.13.2-alpine"
 readonly RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/blackbox-check.XXXXXX")"
 readonly SUFFIX="$$"
 readonly NETWORK="blackbox-check-$SUFFIX"
@@ -28,6 +29,8 @@ cleanup() {
   rm -rf "$RUN_DIR"
 }
 trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 
 mkdir -p "$RUN_DIR"
 helm template kramerius "$CHART_ROOT" \
@@ -44,7 +47,7 @@ sed -i 's#http://clickhouse.kramerius.svc.cluster.local:8123#http://blackbox-cli
 "$DOCKER" network create "$NETWORK" >/dev/null
 "$DOCKER" run -d --name "$STUB" --network "$NETWORK" --network-alias blackbox-stub \
   -v "$CHART_ROOT/ci/fixtures/blackbox-measurements.py:/stub.py:ro" \
-  python:3.13.2-alpine python /stub.py >/dev/null
+  "$PYTHON_IMAGE" python /stub.py >/dev/null
 "$DOCKER" run -d --name "$CLICKHOUSE" --network "$NETWORK" --network-alias blackbox-clickhouse \
   -e CLICKHOUSE_USER=admin -e CLICKHOUSE_PASSWORD=ci-admin \
   "$IMAGE" >/dev/null

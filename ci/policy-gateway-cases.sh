@@ -4,6 +4,10 @@ set -euo pipefail
 
 readonly CHART_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 readonly DOCKER="${DOCKER:-$(command -v podman 2>/dev/null || command -v docker)}"
+readonly BUSYBOX_IMAGE="busybox:1.36.1"
+readonly OPENRESTY_IMAGE="openresty/openresty:1.27.1.2-3-alpine"
+readonly POSTGRES_IMAGE="postgres:16"
+readonly REDIS_IMAGE="redis:7-alpine"
 readonly SUFFIX="$$"
 readonly NETWORK="policy-gw-$SUFFIX"
 readonly PG="policy-pg-$SUFFIX"
@@ -22,6 +26,8 @@ cleanup() {
   "$DOCKER" image rm "$POLICY_IMAGE" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 mkdir -p "$WORK"
 mkdir -p "$WORK/www"
 printf 'snapshot-ok\n' >"$WORK/www/index.html"
@@ -58,13 +64,13 @@ PY
 "$DOCKER" build -f "$CHART_ROOT/files/gateway/policy/Containerfile" -t "$POLICY_IMAGE" "$CHART_ROOT/files/gateway/policy" >/dev/null
 "$DOCKER" network create "$NETWORK" >/dev/null
 "$DOCKER" run -d --name "$PG" --network "$NETWORK" --network-alias gateway-db-rw \
-  -e POSTGRES_DB=gateway -e POSTGRES_USER=gateway -e POSTGRES_PASSWORD=ci postgres:16 >/dev/null
+  -e POSTGRES_DB=gateway -e POSTGRES_USER=gateway -e POSTGRES_PASSWORD=ci "$POSTGRES_IMAGE" >/dev/null
 "$DOCKER" run -d --name "$REDIS" --network "$NETWORK" \
-  --network-alias gateway-redis.kramerius.svc.cluster.local redis:7-alpine >/dev/null
+  --network-alias gateway-redis.kramerius.svc.cluster.local "$REDIS_IMAGE" >/dev/null
 "$DOCKER" run -d --name "$BACKEND" --network "$NETWORK" \
   --network-alias kramerius-public.kramerius.svc.cluster.local \
   --network-alias kramerius-curator.kramerius.svc.cluster.local \
-  -v "$WORK/www:/www:ro" busybox:1.36.1 httpd -f -p 8080 -h /www >/dev/null
+  -v "$WORK/www:/www:ro" "$BUSYBOX_IMAGE" httpd -f -p 8080 -h /www >/dev/null
 
 for _ in $(seq 1 60); do
   "$DOCKER" exec "$PG" pg_isready -U gateway -d gateway >/dev/null 2>&1 && break
@@ -117,7 +123,7 @@ cp "$WORK/rendered/gateway-openresty-errors"/* "$WORK/errors/"
 "$DOCKER" run -d --name "$GATEWAY" --network "$NETWORK" -p "127.0.0.1:$PORT:80" \
   -v "$WORK/rendered/gateway-openresty-nginx/nginx.conf:/usr/local/openresty/nginx/conf/nginx.conf:ro" \
   -v "$WORK/lua:/etc/nginx/lua:ro" -v "$WORK/errors:/etc/nginx/errors:ro" \
-  openresty/openresty:1.27.1.2-3-alpine >/dev/null
+  "$OPENRESTY_IMAGE" >/dev/null
 
 http_code() {
   local path="$1"

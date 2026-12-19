@@ -6,16 +6,19 @@ readonly DOCKER="${DOCKER:-docker}"
 readonly SUFFIX="$$"
 readonly PG="gw-migration-pg-$SUFFIX"
 readonly REDIS="gw-migration-redis-$SUFFIX"
-readonly IMAGE="postgres:17.4"
+readonly POSTGRES_IMAGE="postgres:17.4"
+readonly REDIS_IMAGE="redis:7.4.2-alpine"
 readonly PGPORT="${GW_POLICY_MIGRATION_PGPORT:-55448}"
 readonly REDISPORT="${GW_POLICY_MIGRATION_REDISPORT:-56379}"
 readonly WORK="$(mktemp -d)"
 cleanup() { "$DOCKER" rm -f "$REDIS" "$PG" >/dev/null 2>&1 || true; rm -rf "$WORK"; }
 trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 
-"$DOCKER" run --rm -d --name "$PG" -e POSTGRES_PASSWORD=test -e POSTGRES_DB=policy \
+  "$DOCKER" run --rm -d --name "$PG" -e POSTGRES_PASSWORD=test -e POSTGRES_DB=policy \
   -p "127.0.0.1:$PGPORT:5432" "$IMAGE" >/dev/null
-"$DOCKER" run --rm -d --name "$REDIS" -p "127.0.0.1:$REDISPORT:6379" redis:7.4.2-alpine >/dev/null
+"$DOCKER" run --rm -d --name "$REDIS" -p "127.0.0.1:$REDISPORT:6379" "$REDIS_IMAGE" >/dev/null
 mkdir -p "$WORK/bin"
 cat >"$WORK/bin/redis-cli" <<'SH'
 #!/usr/bin/env bash

@@ -23,7 +23,7 @@
       "description": "Pinned container images in CI scripts and manifests",
       "managerFilePatterns": ["/^ci/.*\\.(sh|yaml)$/"],
       "matchStrings": [
-        "(?:NODE_IMAGE=|image:\\s*)[\\\"']?(?<depName>[A-Za-z0-9._/-]+):(?<currentValue>[A-Za-z0-9._-]+)"
+        "(?:[A-Z0-9_]*_IMAGE=|image:\\s*)[\\\"']?(?<depName>[A-Za-z0-9._/-]+):(?<currentValue>[A-Za-z0-9._-]+)"
       ],
       "datasourceTemplate": "docker"
     }
