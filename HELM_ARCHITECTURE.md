@@ -114,14 +114,14 @@ Status reflects **Kubernetes manifests** (`*.yaml`) and **Helm helpers** under `
 | `cdk/` | — | `kramerius.cdk.configurationProperties.part`; `values.part.yaml`, `README.md` |
 | `commons-kramerius/` | — | `kramerius.commonsKrameriusConfigurationPropertyMap`, `kramerius.configurationProperties.commonsKrameriusSection`, `kramerius.configurationProperties.{section,extraToString,baseContent,merged}`, `kramerius.defaultLoggingProperties`; static `configuration.properties` fragments |
 | `database/` | CNPG `Cluster`/`Secret`; deployable PG `Deployment`/`Service`/`PVC`/`Secret` | `kramerius.database.*`, `kramerius.configurationProperties.databaseSection` |
-| `gateway/` | OpenResty `Deployment`/`Service`, Redis `Deployment`/`Service`, error `ConfigMap`s, nginx/lua `ConfigMap`s; optional management client `Deployment`/`Service`/`ConfigMap` | `kramerius.gateway.*`, `kramerius.gateway.cachingDiskEnabled`, `kramerius.gateway.cacheConfigLua`, `kramerius.gateway.rateLimitConfigLua` |
+| `gateway/` | OpenResty gateway replicas and peer-sync `Service`, Redis `Deployment`/`Service`, optional policy PostgreSQL cluster, policy-service `Deployment`/`Service`, error/nginx/Lua `ConfigMap`s; optional legacy management client | `gateway.replicas`, `gateway.policyStore.*`, rendezvous affinity and GCRA peer sync; `kramerius.gateway.*` helpers |
 | `index-solr/` | — | `kramerius.solrConfigurationPropertyMap`, `kramerius.configurationProperties.solrSection`; `values.part.yaml` (URLs + `clientConfig` timeouts → `solr.apache.client.*`) |
 | `keycloak/` | `ConfigMap` (`keycloak.json`) | `kramerius.keycloakAdapterJson`, `kramerius.keycloakConfigurationPropertyMap`, `kramerius.configurationProperties.keycloakSection` |
 | `kramerius-curator/` | `StatefulSet`, `Service`, `ServiceAccount`, `ConfigMap`, logging `ConfigMap` | `kramerius.curator.*` |
-| `kramerius-public/` | same pattern as curator | `kramerius.public.*` |
+| `kramerius-public/` | `StatefulSet`, `Service`, probes, optional HPA and PDB | `krameriusPublic.autoscaling.*`, `kramerius.public.*` |
 | `lock-server/` | `StatefulSet`, headless `Service` (`clusterIP: None`), `ServiceAccount` | `kramerius.lockServer.*`, `kramerius.configurationProperties.lockServerSection` |
-| `networking/` | Up to 5 `Ingress` objects (api, admin, process-manager, gateway-manager, hyperdx); optional **Gateway API** `Gateway` + `HTTPRoute`s when `networking.mode: gatewayApi` | `kramerius.networking.ingressEnabled`, `kramerius.networking.gatewayApiEnabled`, `kramerius.networking.validateEdgeHosts`; `values.part.yaml` |
-| `observability/` | When `observability.enabled`: Vector sidecar `ConfigMap`/data `PVC`, ClickHouse `StatefulSet`/`Service`/`PVC`/maintenance hook `Job` + `ConfigMap`/net `ConfigMap`, MongoDB `Deployment`/`Service`/`PVC`, HyperDX `Deployment`/`Service`, OTEL Collector `Deployment`/`Service`/`ConfigMap`, GeoIP scripts `ConfigMap`, GeoIP init `Job`, GeoIP updater `CronJob`. When `observability.mcp.enabled` additionally: mcp-clickhouse `Deployment`/`Service`/`Secret` | `kramerius.observability.*`, `kramerius.perAppJavaagent*`, `kramerius.otelJvmOpts` |
+| `networking/` | Up to 5 `Ingress` objects (api, admin, process-manager, gateway-manager, hyperdx); optional **Gateway API** `Gateway` + `HTTPRoute`s when `networking.mode: gatewayApi`; optional data-store and MCP ingress restrictions | `networkPolicies.enabled`, `kramerius.networking.ingressEnabled`, `kramerius.networking.gatewayApiEnabled`, `kramerius.networking.validateEdgeHosts`; `values.part.yaml` |
+| `observability/` | When enabled: gateway Vector sidecar, ClickHouse `StatefulSet`/`Service`/`PVC`, maintenance hook, MongoDB, HyperDX, optional OTEL Collector, per-pod GeoIP init, deploy-marker `Job`, optional backup and detection CronJobs; optional blackbox Vector poller and mcp-clickhouse | `observability.enabled`, `.detection.enabled`, `.blackbox.enabled`, `.clickhouse.backup.enabled`, `.mcp.enabled`; `kramerius.observability.*`, `kramerius.perAppJavaagent*`, `kramerius.otelJvmOpts` |
 | `process-manager/` | `StatefulSet`, `Service`, `ServiceAccount`, `ConfigMap`, logging `ConfigMap` | `kramerius.processManager*` |
 | `storage-akubra/` | `PersistentVolumeClaim` when Akubra enabled | `kramerius.akubra.enabled`, `kramerius.akubraConfigurationPropertyMap`, `kramerius.configurationProperties.akubraSection` |
 | `storage-import/` | import `PersistentVolumeClaim`s | `kramerius.import*`, `kramerius.configurationProperties.importSection` |
@@ -172,6 +172,34 @@ The comment block at the top of `_helpers.tpl` lists other feature-owned helper 
 | `kramerius-public`, `kramerius-curator`, `workers/_helpers.tpl` | per-workload `configurationProperties`, `serverXml`, worker image / lp.xml / server.xml |
 | `admin-client/_helpers.tpl` | admin client labels + globals.js render |
 | `agents/_helpers.tpl` | kramerius-agents labels, environment (with render-time checks), pod checksum |
+| `gateway/_helpers.tpl` | Gateway replicas, policy-store rendering, sticky-balancer and peer-sync configuration |
+| `observability/_helpers.tpl` | Detector selection and SQL/config rendering, blackbox ingestion, backups, deploy markers |
+
+### Release features and their wiring
+
+`observability.detection.enabled` renders the detector Secret, ConfigMap and CronJob.
+The ConfigMap contains only the SQL for enabled detectors; the runner records state
+transitions in ClickHouse and can post to a webhook. An empty webhook supports a dry
+run. Each query bounds the time range on every source table. `observability.blackbox.enabled`
+adds an independent Vector poller for configured outside-in endpoints; its detector is
+separately enabled under `observability.detection.detectors.blackbox.enabled`.
+`observability.deployEvents.enabled` emits a deploy marker after maintenance, and
+`observability.clickhouse.backup.enabled` adds the S3-compatible backup CronJob.
+
+`networkPolicies.enabled` restricts ingress to the selected controller and the chart's
+known clients; it permits ClickHouse access from maintenance, detection, backup, MCP and
+the collector as applicable. `krameriusPublic.autoscaling.enabled` renders a CPU HPA,
+readiness-gated public pods and a PDB. Hard anti-affinity caps schedulable replicas at
+the node count, so `maxReplicas` must fit or `allowHardAffinity` must explicitly accept
+pending pods.
+
+Gateway pods use HTTP health probes and download GeoIP data into their own `emptyDir` at
+startup; the former shared GeoIP PVC and updater CronJob are gone. With
+`gateway.policyStore.enabled`, the policy service writes Postgres changes as a Redis
+snapshot which gateway replicas poll. Auto-ban decisions use the restricted writer role
+and are independently enabled through `gateway.autoBan.enabled`. Multiple replicas use
+rendezvous client affinity and bounded GCRA peer synchronization; this limits remapping
+on scale events but peer sync retains a small interval-sized enforcement window.
 
 ---
 

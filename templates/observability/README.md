@@ -57,13 +57,10 @@ The gateway propagates a `traceparent` built from `$request_id`, so
 | Service | `mcp-clickhouse` | ClusterIP port 8000, when MCP enabled |
 | Secret | `mcp-clickhouse` | Bearer token + read-only ClickHouse password |
 | Secret | `detection` | Detector ClickHouse password and optional webhook URL, when detection is enabled without an existing Secret |
-| Secret | `detection` | Detector ClickHouse password and optional webhook URL, when detection is enabled without an existing Secret |
 | PersistentVolumeClaim | `clickhouse-data` | Analytics event storage |
 | Job (hook) | `clickhouse-maintenance` | Every install and upgrade, idempotent: schema, column comments, curated views, `mcp_reader` role and `mcp` user, per-signal retention. See [ClickHouse maintenance job](#clickhouse-maintenance-job) |
 | CronJob (optional) | `clickhouse-backup` | ClickHouse-native scheduled backups to S3-compatible storage |
 | ConfigMap | `clickhouse-maintenance` | The SQL files and `clickhouse-maintenance.sh` the Job runs |
-| CronJob | `detection` | Evaluates enabled SQL detectors on the configured schedule |
-| ConfigMap | `detection` | Runner and SQL files for enabled detectors |
 | CronJob | `detection` | Evaluates enabled SQL detectors on the configured schedule |
 | ConfigMap | `detection` | Runner and SQL files for enabled detectors |
 

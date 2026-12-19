@@ -136,6 +136,12 @@ When a row is opened after a server action (add/save/remove), the server embeds 
 
 ## OpenResty / Nginx / Lua
 
+When multiple gateway replicas are used, source-IP client affinity uses
+rendezvous (highest-random-weight) hashing. Scaling changes ownership only for
+clients assigned to the added or removed replica. Set
+`gateway.sessionAffinity.enabled: false` to disable affinity. GCRA charges are
+still synchronized between peers, so affinity does not replace peer sync.
+
 | File | Purpose |
 |------|---------|
 | `nginx.conf` | Helm-templated server config. Declares `lua_shared_dict` for rate and download counters. One default server block for the public/curator API host. |

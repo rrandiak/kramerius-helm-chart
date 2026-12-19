@@ -60,6 +60,12 @@ networking:
     annotations:
       cert-manager.io/cluster-issuer: letsencrypt
 
+networkPolicies:
+  enabled: false
+  ingressController:
+    namespaceSelector: {}
+    podSelector: {}
+
 gateway:
   replicas: 2
   image:
@@ -143,7 +149,7 @@ gateway:
     cacheTtlSeconds: 300
   # Management client — Python web UI for runtime rule/ban management.
   managementClient:
-    enabled: true
+    enabled: false
     port: 8080
     slack:
       signingSecret: ""
@@ -165,10 +171,14 @@ gateway:
         cpu: 200m
         memory: 256Mi
   policyStore:
-    enabled: false
+    enabled: true
     database:
       existingSecret: ""
     publishIntervalSeconds: 5
+  autoBan:
+    enabled: true
+    mode: dryrun
+    password: "maximal-example-autoban-password"
   slack:
     enabled: false
     signingSecret: ""
@@ -247,6 +257,12 @@ defaultLoggingProperties: |
 
 krameriusPublic:
   replicas: 3
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 4
+    targetCPUUtilizationPercentage: 70
+    allowHardAffinity: true
   image:
     repository: ceskaexpedice/kramerius
     tag: "7.2.0"
@@ -393,6 +409,13 @@ workersDefaults:
     existingClaim: ""
     storageClass: nfs-rwx
     size: 20Gi
+  resources:
+    requests:
+      cpu: 250m
+      memory: 640Mi
+    limits:
+      cpu: 1500m
+      memory: 3Gi
 
 workerGroups:
   # Default catch-all curator worker — handles all process types.
@@ -580,6 +603,8 @@ storages:
 observability:
   enabled: true
   environment: "prod"
+  deployEvents:
+    enabled: true
 
   vector:
     image:
@@ -587,8 +612,9 @@ observability:
       tag: "0.43.0-alpine"
       pullPolicy: IfNotPresent
       pullSecret: "registry-pull-secret"
-    # Custom Vector pipeline config. Defaults to kubernetes_logs → console (JSON).
+    # Custom Vector pipeline config. The chart default reads gateway JSON logs and writes them to ClickHouse.
     pipeline: ""
+    geoip: {}
     resources:
       requests:
         cpu: "100m"
@@ -597,7 +623,16 @@ observability:
         cpu: "500m"
         memory: "512Mi"
 
+  blackbox:
+    enabled: false
+    sources:
+      - name: dk
+        url: https://botthecurator.osdd.mzk.cz/api/client/dk/measurements
+        intervalSecs: 60
+        existingSecret: ""
+
   clickhouse:
+    adminUser: "default"
     image:
       repository: clickhouse/clickhouse-server
       tag: "25.4-alpine"
@@ -613,6 +648,14 @@ observability:
       traces: 14
       logs: 30
       metrics: 400
+      blackbox: 90
+    backup:
+      enabled: false
+      schedule: "30 2 * * *"
+      url: "https://s3.example.org/kramerius-clickhouse"
+      existingSecret: ""
+      fullEveryDays: 7
+      tables: []
     # ClickHouse's own system.* log tables (config.d/system-logs.xml).
     systemLogs:
       level: information
@@ -645,8 +688,9 @@ observability:
       pullPolicy: IfNotPresent
       pullSecret: "registry-pull-secret"
     # Both required unless existingSecret is set. Generate: openssl rand -hex 32
-    authToken: ""
-    clickhousePassword: ""
+    authToken: "maximal-example-token"
+    clickhousePassword: "maximal-example-readonly-password"
+    processDatabasePassword: "maximal-example-process-detector-password"
     existingSecret: ""
     extraAllowedHosts: []
     trustedProxies: []
@@ -659,6 +703,25 @@ observability:
       limits:
         cpu: "500m"
         memory: "512Mi"
+
+  detection:
+    enabled: true
+    schedule: "*/5 * * * *"
+    clickhousePassword: "maximal-example-detector-password"
+    processDatabasePassword: "maximal-example-process-detector-password"
+    webhookUrl: ""
+    existingSecret: ""
+    detectors:
+      blackbox:
+        enabled: false
+      stalledProcess:
+        enabled: true
+      headerCohort:
+        enabled: true
+      forgedUa:
+        enabled: true
+      fakeCrawler:
+        enabled: true
 
   hyperdx:
     image:

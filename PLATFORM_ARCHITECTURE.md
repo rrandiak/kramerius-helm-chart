@@ -9,7 +9,9 @@ Runtime components of the Kramerius 7 platform, their roles, communication paths
 | Component | Required | Role |
 |---|---|---|
 | **Networking** | Yes | Kubernetes Ingress or Gateway API (mutually exclusive); external exposure for Gateway, Admin Client, and Process Manager |
-| **Gateway** | Yes | Single HTTP entry point; OpenResty + management client; routes traffic, enforces rate limits and download quotas, manages bans; runtime state (rules, bans) persisted in Redis; management client is a Bottle web application with HTML dashboard for configuring rates and bans, with optional Slack integration for ban/unban and limit inspection directly from Slack |
+| **Gateway** | Yes | OpenResty HTTP entry point; one or more replicas route traffic and enforce rate policies, quotas and bans. Rendezvous source-IP affinity and bounded GCRA peer sync support scale-out. Runtime policy is read from a Redis snapshot. |
+| **Gateway Policy Service** | Optional | Publishes compiled policy snapshots from PostgreSQL to Redis, exposes `gwctl` operations and optional Slack policy commands; gateway pods do not connect to PostgreSQL |
+| **Gateway Policy DB** | Optional | PostgreSQL policy, rules, profiles, bans and audit history for the policy service |
 | **Admin Client** | Optional | Stateless nginx SPA for library administrators; all backend calls originate from the browser, no server-side logic |
 | **Kramerius Public** | Yes | Read-only application; serves the public search API, document metadata (FOXML, DC, MODS), full and thumbnail images (IIIF or other approaches), public job submissions (e.g. PDF generation); scales horizontally |
 | **Kramerius Curator** | Yes | Read-write application for content administration; FOXML editing, datastream management, batch job submission; concurrent-safe via lock server; scales horizontally |
@@ -25,7 +27,9 @@ Runtime components of the Kramerius 7 platform, their roles, communication paths
 | **Import Storage** | Optional | Ingest staging volumes (NFS/PVC); read-write for Workers, read-only for Curator |
 | **Media Storage** | Optional | Three independent volumes (`storages.imageserver`, `storages.audioserver`, `storages.pdfserver`) for image tiles, audio, and PDF derivatives (NFS); Workers write, external media servers read from the same NFS shares |
 | **Javaagents Storage** | Optional | Shared read-only PVC with JAR files; required when any Tomcat component enables a javaagent (e.g. OTEL agent) |
-| **Observability** | Optional | Vector + OTEL Collector + ClickHouse + HyperDX + MongoDB (HyperDX state); Vector collects Gateway JSON access logs (with optional GeoIP enrichment via init Job + updater CronJob); Tomcat components with OTEL enabled send traces to the OTEL Collector, which applies tail sampling before forwarding to ClickHouse |
+| **Observability** | Optional | Gateway Vector access-log ingestion, OTEL Collector, ClickHouse, HyperDX and MongoDB; per-pod GeoIP, scheduled detection, optional blackbox probe ingestion and ClickHouse S3 backups |
+| **mcp-clickhouse** | Optional | Operator-facing read-only MCP server over curated ClickHouse telemetry (`observability.mcp.enabled`) |
+| **kramerius-agents** | Optional | Public-facing application MCP server for Kramerius library tools (`agents.enabled`) |
 | **Solr** *(external)* | Yes | Full-text search, processing index, SDNNT sync, structured logs, monitoring endpoint |
 | **Keycloak** *(external)* | Yes | Authentication and token issuance for all application components |
 | **Media Servers** *(external)* | Optional | IIPImage/Cantaloupe, audio server, PDF service; mount the same NFS share as Media Storage |
@@ -41,7 +45,9 @@ flowchart TD
 
     subgraph cluster["Kubernetes Cluster"]
         Net["Networking<br/>Ingress / Gateway API"]
-        Edge["Edge<br/>Gateway · Redis · mgmt client"]
+        Edge["Gateway replicas<br/>OpenResty · Redis snapshot · GCRA peer sync"]
+        Policy["Policy service<br/>publisher · gwctl"]
+        PolicyDB[("Gateway policy<br/>PostgreSQL")]
 
         subgraph app["Application"]
             Public["Kramerius Public<br/>≥ 1 replica"]
@@ -54,18 +60,29 @@ flowchart TD
 
         DB[("Database<br/>Kramerius · Users · PM · Cache")]
         Store[("Storage<br/>Akubra · Import · Media · JA")]
-        Obs["Observability<br/>optional"]
+        subgraph obs["Observability · optional"]
+            Vec["Vector<br/>gateway + blackbox"]
+            CH[("ClickHouse")]
+            Detect["Detection CronJob"]
+            Backup["S3 backup CronJob"]
+            HDX["HyperDX"]
+            MCPCH["mcp-clickhouse<br/>operator MCP"]
+        end
+        Agents["kramerius-agents<br/>public MCP"]
     end
 
-    Ext(["External<br/>Solr · Keycloak · Media Servers"])
+    Ext(["External<br/>Solr · Keycloak · Media Servers · S3"])
 
     Browser --> Net
     Net -->|HTTP| Edge
     Net -->|HTTP| AC
     Net -->|HTTP| PM
+    Net -->|HTTP| Agents
 
     Edge -->|HTTP| Public
     Edge -->|HTTP| Curator
+    PolicyDB --> Policy
+    Policy -->|compiled snapshot| Edge
 
     Public -->|TCP 5701| LS
     Curator -->|TCP 5701| LS
@@ -88,15 +105,21 @@ flowchart TD
     Workers -.->|PVC| Store
     PM -.->|PVC| Store
 
-    Edge -.->|stdout| Obs
-    Public -.->|"OTLP · optional"| Obs
-    Curator -.->|"OTLP · optional"| Obs
-    PM -.->|"OTLP · optional"| Obs
-    Workers -.->|"OTLP · optional"| Obs
+    Edge -.->|JSON access logs| Vec
+    Vec --> CH
+    Ext -->|probe measurements| Vec
+    Public -.->|"OTLP · optional"| CH
+    Curator -.->|"OTLP · optional"| CH
+    PM -.->|"OTLP · optional"| CH
+    Workers -.->|"OTLP · optional"| CH
+    Detect --> CH
+    Backup --> CH
+    CH --> HDX
+    CH --> MCPCH
 
     LS ~~~ Store
-    LS ~~~ Obs
-    Obs ~~~ Ext
+    LS ~~~ CH
+    Agents ~~~ MCPCH
 ```
 
 ---

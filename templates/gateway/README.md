@@ -2,6 +2,10 @@
 
 ## Multiple replicas and GCRA peer sync
 
+Client affinity uses rendezvous (highest-random-weight) hashing, so adding or
+removing a gateway replica remaps only the clients assigned to that replica.
+It is controlled by `gateway.sessionAffinity.enabled`.
+
 Gateway replicas can be increased above one. Each pod keeps request-rate and download GCRA state in
 its own shared dictionaries; workers send allowed charges to peer pods every `syncIntervalSeconds`.
 The peers Service is headless and exposes only the internal sync port. Header fingerprints, profile

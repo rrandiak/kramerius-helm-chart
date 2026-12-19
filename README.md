@@ -7,13 +7,14 @@ Helm chart for deploying Kramerius 7 on Kubernetes.
 | Area | Documentation |
 |---|---|
 | Edge Gateway (+ Redis) | [`templates/gateway/README.md`](templates/gateway/README.md) |
+| Gateway Policy Service + PostgreSQL | [`templates/gateway/README.md`](templates/gateway/README.md) — `gateway.policyStore.enabled` |
 | Networking (Ingress / Gateway API) | [`templates/networking/README.md`](templates/networking/README.md) |
 | Admin Client | [`templates/admin-client/README.md`](templates/admin-client/README.md) |
 | Agents (MCP server, optional) | [`templates/agents/README.md`](templates/agents/README.md) |
-| Kramerius Public | [`templates/kramerius-public/README.md`](templates/kramerius-public/README.md) |
+| Kramerius Public + HPA | [`templates/kramerius-public/README.md`](templates/kramerius-public/README.md) — `krameriusPublic.autoscaling.enabled` |
 | Kramerius Curator | [`templates/kramerius-curator/README.md`](templates/kramerius-curator/README.md) |
 | Process Manager | [`templates/process-manager/README.md`](templates/process-manager/README.md) |
-| Workers | [`templates/workers/README.md`](templates/workers/README.md) |
+| Workers | [`templates/workers/README.md`](templates/workers/README.md) — `workersDefaults.resources` |
 | Lock Server (Hazelcast) | [`templates/lock-server/README.md`](templates/lock-server/README.md) |
 | Database | [`templates/database/README.md`](templates/database/README.md) |
 | Storage: Akubra | [`templates/storage-akubra/README.md`](templates/storage-akubra/README.md) |
@@ -23,6 +24,8 @@ Helm chart for deploying Kramerius 7 on Kubernetes.
 | Keycloak Integration | [`templates/keycloak/README.md`](templates/keycloak/README.md) |
 | Solr / Index | [`templates/index-solr/README.md`](templates/index-solr/README.md) |
 | Observability | [`templates/observability/README.md`](templates/observability/README.md) |
+| Detection, blackbox ingestion, ClickHouse backups, and mcp-clickhouse | [`templates/observability/README.md`](templates/observability/README.md) — `observability.detection.enabled`, `observability.blackbox.enabled`, `observability.clickhouse.backup.enabled`, `observability.mcp.enabled` |
+| Data-store and MCP NetworkPolicies | [`templates/observability/README.md`](templates/observability/README.md) — `networkPolicies.enabled` |
 
 ## Architecture
 
