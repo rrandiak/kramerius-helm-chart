@@ -5,6 +5,7 @@ docs/
 .run/
 dev/
 files/*/README.md
+files/gateway/policy/
 scripts/
 ci/
 templates/*/README.md

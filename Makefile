@@ -29,7 +29,7 @@ logs: ## Follow the local dev stack logs
 
 # ─── Quality gate (CI runs `make check`) ───
 
-check: lint render-check negative-check rollout-check values-check netpol-check config-check clickhouse-check detection-check gateway-check redis-check lua-check python-check clickhouse-backup-check hpa-check vector-check ## Run every chart check
+check: lint render-check negative-check rollout-check values-check netpol-check config-check clickhouse-check detection-check gateway-check redis-check lua-check python-check clickhouse-backup-check hpa-check vector-check policy-check policy-db-check ## Run every chart check
 
 lint: ## helm lint against every values profile
 	@for profile in minimal standard cdk maximal; do \
@@ -97,3 +97,9 @@ mutation-check: ## Run a sampled mutation test suite (slow; not part of check)
 
 load-check: ## Run gateway load scenarios (LOAD_SCENARIO selects one; needs docker/podman and k6 image)
 	$(CHART_ROOT)ci/load/run.sh
+
+policy-check: ## Gateway policy package unit checks
+	$(MAKE) -C $(CHART_ROOT)files/gateway/policy check
+
+policy-db-check: ## Gateway policy Postgres integration checks (needs docker/podman)
+	$(MAKE) -C $(CHART_ROOT)files/gateway/policy test-db
