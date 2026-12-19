@@ -17,3 +17,12 @@ work, not a reason to weaken the existing checks.
 
 The SQL group is currently commented out in `targets.yaml` because this base does not
 contain `ci/detection-cases.sh`. Enable it when that test script is available.
+
+## Sharing the machine
+
+A full run takes long. Run it without an outer lock and set `MUTATION_WRAP` to a lock wrapper, so
+each mutant's test takes the machine-wide test lock on its own and other test runs interleave:
+
+```sh
+MUTATION_WRAP=/path/to/serial.sh make mutation-check MUTATION_ARGS="--group lua --max 0"
+```

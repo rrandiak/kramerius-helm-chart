@@ -9,6 +9,7 @@ import os
 import pathlib
 import random
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -143,8 +144,15 @@ def run_mutant(mutant: dict, group: dict, index: int) -> tuple[str, str]:
         target.write_text("".join(lines))
         start = time.monotonic()
         try:
+            # MUTATION_WRAP prefixes each mutant's test, e.g. a lock wrapper, so a
+            # long run shares the machine's test lock mutant by mutant instead of
+            # holding it for the whole run.
+            command = group["test"]
+            wrap = os.environ.get("MUTATION_WRAP", "").strip()
+            if wrap:
+                command = f"{wrap} bash -c {shlex.quote(command)}"
             result = subprocess.run(
-                ["bash", "-lc", group["test"]], cwd=scratch,
+                ["bash", "-lc", command], cwd=scratch,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                 timeout=int(group["timeout"]), check=False,
             )
