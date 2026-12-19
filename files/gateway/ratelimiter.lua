@@ -10,13 +10,12 @@ local _M = {}
 
 -- ── helpers ───────────────────────────────────────────────────────────────────
 
-local function is_peak_hour(peak)
+local function is_peak_hour(peak, hour)
   if not peak then return false end
-  local h = os.date("*t").hour
   local f, t = peak.from, peak.to
   if f == t then return false end
-  if f < t then return h >= f and h < t end
-  return h >= f or h < t
+  if f < t then return hour >= f and hour < t end
+  return hour >= f or hour < t
 end
 
 local function fmt_bytes(n)
@@ -78,6 +77,27 @@ local function build_limits_block(cfg, profile_name)
   return table.concat(lines, "\n")
 end
 
+local function backend_for_request(request_uri, curator_prefix)
+  return (#curator_prefix > 0 and request_uri:sub(1, #curator_prefix) == curator_prefix)
+    and "curator" or "public"
+end
+
+local function request_context(cfg, req_ip, path, req_username)
+  local profile_name = common.match_profile(cfg.profiles, req_ip, req_username)
+  local rule, match_tok = gw_config.find_rule(path, profile_name)
+  return {
+    profile = profile_name,
+    identity = profile_name or req_ip,
+    rule = rule,
+    match_token = match_tok,
+  }
+end
+
+local function select_limits(rule, peak)
+  return peak and rule.peakMaxRequests or rule.offPeakMaxRequests,
+    peak and rule.peakMaxBytes or rule.offPeakMaxBytes
+end
+
 -- ── 429 body ─────────────────────────────────────────────────────────────────
 
 local TMPL, TITLES   -- loaded lazily on first 429
@@ -126,6 +146,32 @@ local function gcra_check(dict, key, tat_now, increment, burst_gap, ttl, dict_na
   return true
 end
 
+local function is_banned(req_ip, bans)
+  return common.ip_in_cidrs(req_ip, bans)
+end
+
+local function download_cost(max_bytes, window_seconds, content_length)
+  if not content_length or content_length <= 0 then return nil end
+  local byte_rate = max_bytes / window_seconds
+  return content_length / byte_rate
+end
+
+-- Keep the time-dependent choice and the GCRA state transition independently
+-- testable; the access handlers still provide the request's current hour/time.
+_M.is_peak_hour = is_peak_hour
+_M.gcra_check = gcra_check
+_M.is_banned = is_banned
+_M.download_cost = download_cost
+_M.fmt_bytes = fmt_bytes
+_M.fmt_window = fmt_window
+_M.fmt_rate = fmt_rate
+_M.fmt_dl = fmt_dl
+_M.fmt_rule_line = fmt_rule_line
+_M.build_limits_block = build_limits_block
+_M.backend_for_request = backend_for_request
+_M.request_context = request_context
+_M.select_limits = select_limits
+
 -- ── phase handlers ────────────────────────────────────────────────────────────
 
 function _M.on_access()
@@ -135,8 +181,7 @@ function _M.on_access()
   end
   local uri = ngx.var.request_uri or "/"
   local cp  = ngx.var.curator_path_prefix or ""
-  ngx.ctx.sticky_backend = (#cp > 0 and uri:sub(1, #cp) == cp)
-    and "curator" or "public"
+  ngx.ctx.sticky_backend = backend_for_request(uri, cp)
 
   -- internal sub-requests (e.g. cache named locations): skip rate limiting
   if ngx.req.is_internal() then return end
@@ -150,7 +195,7 @@ function _M.on_access()
   ngx.var.rl_client = req_ip
 
   -- 1. ban check
-  if common.ip_in_cidrs(req_ip, cfg.bans) then
+  if is_banned(req_ip, cfg.bans) then
     ngx.exit(403)
     return
   end
@@ -166,19 +211,17 @@ function _M.on_access()
   end
 
   -- 3. profile match → identity key
-  local profile_name = common.match_profile(cfg.profiles, req_ip, req_username)
-  local identity     = profile_name or req_ip
+  local path = ngx.var.uri or "/"
+  local request = request_context(cfg, req_ip, path, req_username)
+  local profile_name, identity = request.profile, request.identity
+  local rule, match_tok = request.rule, request.match_token
   ngx.ctx.rl_identity = identity
   ngx.ctx.rl_profile  = profile_name
   ngx.var.actor       = profile_name or ""
 
-  -- 4. rule lookup
-  local path = ngx.var.uri or "/"
-  local rule, match_tok = gw_config.find_rule(path, profile_name)
-
   if rule then
-    local is_peak = is_peak_hour(cfg.peak)
-    local max_req = is_peak and rule.peakMaxRequests or rule.offPeakMaxRequests
+    local is_peak = is_peak_hour(cfg.peak, os.date("*t").hour)
+    local max_req, max_bytes = select_limits(rule, is_peak)
 
     -- 5. GCRA rate check (fixed cost = 1 request)
     if max_req and max_req > 0 then
@@ -200,7 +243,6 @@ function _M.on_access()
     end
 
     -- 6. store download context for on_header_filter
-    local max_bytes = is_peak and rule.peakMaxBytes or rule.offPeakMaxBytes
     if max_bytes and max_bytes > 0 then
       ngx.ctx.dl_key       = "dl:v2:" .. identity .. ":" .. common.ep_token(match_tok)
       ngx.ctx.dl_max       = max_bytes
@@ -218,11 +260,10 @@ end
 function _M.on_header_filter()
   if not ngx.ctx.dl_key then return end
 
-  local cl = tonumber(ngx.var.upstream_http_content_length)
-  if not cl or cl <= 0 then return end   -- no Content-Length → skip
+  local increment = download_cost(ngx.ctx.dl_max, ngx.ctx.dl_window,
+    tonumber(ngx.var.upstream_http_content_length))
+  if not increment then return end   -- no Content-Length → skip
 
-  local byte_rate = ngx.ctx.dl_max / ngx.ctx.dl_window
-  local increment = cl / byte_rate         -- seconds this download costs
   local burst_gap = ngx.ctx.dl_burst_gap
   local ttl       = ngx.ctx.dl_window * 2
 

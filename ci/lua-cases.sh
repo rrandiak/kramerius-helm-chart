@@ -17,7 +17,9 @@ PY
 failed=0
 for test in "$CHART_ROOT"/ci/lua/*_test.lua; do
   if ! "$DOCKER" run --rm -v "$CHART_ROOT/files/gateway:/lua:ro" -v "$test:/test.lua:ro" \
-      "$image" resty -I /lua /test.lua; then
+      "$image" resty --shdict 'rate_misc 1m' --shdict 'gateway_rl 1m' \
+      --shdict 'gateway_dl 1m' --shdict 'gateway_cache_mem 1m' \
+      --shdict 'gateway_cache_mem_meta 1m' -I /lua /test.lua; then
     failed=1
   fi
 done

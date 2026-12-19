@@ -22,18 +22,26 @@ local function method_allowed(m)
   return false
 end
 
+local function make_cache_key(method, host, request_uri)
+  return method .. "\0" .. (host or "") .. "\0" .. (request_uri or "/")
+end
+
 local function cache_key()
-  return ngx.var.request_method .. "\0" .. (ngx.var.host or "") .. "\0" .. (ngx.var.request_uri or "/")
+  return make_cache_key(ngx.var.request_method, ngx.var.host, ngx.var.request_uri)
 end
 
 local function cache_key_hash()
   return ngx.md5(cache_key())
 end
 
+local function has_memory_storage(dmem, dmeta)
+  return dmem ~= nil and dmeta ~= nil
+end
+
 local function try_memory_hit(rule)
   local dmem = ngx.shared.gateway_cache_mem
   local dmeta = ngx.shared.gateway_cache_mem_meta
-  if not dmem or not dmeta then
+  if not has_memory_storage(dmem, dmeta) then
     return false
   end
   local h = cache_key_hash()
@@ -80,11 +88,31 @@ end
 
 -- Rules are shared (cached for everyone) only when marked so; by default a
 -- per-user request (see $gw_per_user in nginx.conf) neither reads nor fills them.
+local function cacheable_for_caller(rule, per_user)
+  return rule.shared or per_user ~= "1"
+end
+
 local function is_cacheable_for_caller(rule)
-  return rule.shared or ngx.var.gw_per_user ~= "1"
+  return cacheable_for_caller(rule, ngx.var.gw_per_user)
 end
 
 local _M = {}
+_M.load_cfg = load_cfg
+_M.make_cache_key = make_cache_key
+_M.is_cacheable_for_caller = cacheable_for_caller
+_M.has_memory_storage = has_memory_storage
+
+-- Resolve a request to its first configured cache rule. This is separate from
+-- the phase handler so method and path matching can be tested without ngx.var.
+function _M.find_rule(method, uri)
+  if not method_allowed(method) then return nil end
+  for _, rule in ipairs(cache_cfg.rules or {}) do
+    local fake = { pathTemplates = rule.pathTemplates }
+    local matched, token = common.pick_rule(uri or "/", { fake })
+    if matched then return rule, token end
+  end
+  return nil
+end
 
 function _M.on_access()
   if not cache_cfg.enabled then
@@ -93,31 +121,23 @@ function _M.on_access()
   if ngx.req.is_internal() then
     return
   end
-  if not method_allowed(ngx.var.request_method) then
+  local uri = ngx.var.uri or "/"
+  local rule = _M.find_rule(ngx.var.request_method, uri)
+  if not rule then return end
+  if not is_cacheable_for_caller(rule) then
     return
   end
 
-  local uri = ngx.var.uri or "/"
-  for _, rule in ipairs(cache_cfg.rules or {}) do
-    local fake = { pathTemplates = rule.pathTemplates }
-    local matched, _tok = common.pick_rule(uri, { fake })
-    if matched then
-      if not is_cacheable_for_caller(rule) then
-        return
-      end
-
-      local ct = rule.cacheType or "proxy_cache"
-      if ct == "lua_shared_dict" then
-        try_memory_hit(rule)
-        schedule_memory_fetch(rule)
-        return
-      end
-      if ct == "proxy_cache" and rule.namedLocation then
-        return ngx.exec(rule.namedLocation)
-      end
-      return
-    end
+  local ct = rule.cacheType or "proxy_cache"
+  if ct == "lua_shared_dict" then
+    try_memory_hit(rule)
+    schedule_memory_fetch(rule)
+    return
   end
+  if ct == "proxy_cache" and rule.namedLocation then
+    return ngx.exec(rule.namedLocation)
+  end
+  return
 end
 
 return _M

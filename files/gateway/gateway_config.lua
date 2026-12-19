@@ -44,7 +44,7 @@ end
 
 -- ── preprocessing ─────────────────────────────────────────────────────────────
 
-local function preprocess(raw)
+function _M.preprocess(raw)
   local cfg = {
     peak          = raw.peak,
     -- Expiry is applied here, on every poll, so it does not depend on the
@@ -79,7 +79,7 @@ end
 
 -- ── polling ───────────────────────────────────────────────────────────────────
 
-local function poll(premature)
+function _M.poll(premature)
   if premature then return end
 
   local r = redis_connect()
@@ -116,13 +116,13 @@ local function poll(premature)
   end
 
   _last_version = ver
-  _cache        = preprocess(state)
+  _cache        = _M.preprocess(state)
   _body_cache   = {}
 end
 
 function _M.init()
-  ngx.timer.at(0, poll)
-  ngx.timer.every(RC.poll_secs, poll)
+  ngx.timer.at(0, _M.poll)
+  ngx.timer.every(RC.poll_secs, _M.poll)
 
   -- Load balancer: register backends and start DNS refresh.
   -- Always active (required for headless services); session_affinity.enabled
