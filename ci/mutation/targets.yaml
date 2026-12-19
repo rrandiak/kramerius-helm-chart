@@ -1,0 +1,19 @@
+# Each mutant is applied to an isolated copy of the current repository.
+- name: lua
+  files:
+    - files/gateway/*.lua
+  # The unit tests and the gateway run in OpenResty: response_cache and the
+  # access phase are only exercised by the latter.
+  test: ci/lua-cases.sh && ci/gateway-cache-cases.sh
+  timeout: 300
+- name: templates
+  files:
+    - templates/**/_helpers.tpl
+    - templates/gateway/*.yaml
+  test: ci/render-matrix.sh && ci/negative-cases.sh && ci/rollout-cases.sh && python3 ci/values-drift.py
+  timeout: 300
+- name: sql
+  files:
+    - files/observability/detection/*.sql
+  test: ci/render-matrix.sh && ci/detection-cases.sh
+  timeout: 300
