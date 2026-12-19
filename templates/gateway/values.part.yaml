@@ -122,6 +122,31 @@ gateway:
   # A `kind: throttle` automatic decision limits its fingerprint through GCRA;
   # each fingerprint has its own counter, synchronized between gateway replicas.
   autoBan:
+    # Run the detector CronJob and write its decisions to the policy store.
+    # Requires gateway.policyStore.enabled and observability.detection.enabled.
+    enabled: false
+    # dryrun records decisions and notifies without inserting bans; enforce writes them.
+    mode: dryrun
+    schedule: "*/5 * * * *"
+    repeatWindow: 24h
+    ladder: ["0", "1h", "6h", "24h"]
+    maxTtl: 24h
+    maxDecisionsPerRun: 20
+    maxTargetsActive: 500
+    killSwitch: false
+    # Restricted gateway_autoban database login password, or an existing Secret
+    # with a `password` key. Required when enabled.
+    password: ""
+    existingSecret: ""
+    trigger:
+      min429: 100
+      backoffRatio: 0.8
+      windowMinutes: 5
+      sustainedWindows: 3
+    # Optional secondary fingerprint detector. Disabled by default.
+    triggers:
+      cohort:
+        enabled: false
     throttle:
       # Strict sustained request rate for a throttled fingerprint.
       maxRequests: 30

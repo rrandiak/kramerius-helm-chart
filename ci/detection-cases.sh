@@ -74,6 +74,18 @@ else
   echo "FAIL enabled logs render new-exception.sql: key was absent"
   exit 1
 fi
+helm template autoban "$CHART_ROOT" \
+  -f "$CHART_ROOT/values.maximal.yaml" -f "$CHART_ROOT/ci/values.ci.yaml" \
+  --set gateway.managementClient.enabled=false --set gateway.policyStore.enabled=true \
+  --set gateway.autoBan.enabled=true --set gateway.autoBan.password=ci-autoban \
+  --set observability.detection.enabled=true --set observability.detection.clickhousePassword="$DETECTOR_PASSWORD" \
+  >"$RUN_DIR/autoban-rendered.yaml"
+python3 - "$RUN_DIR/autoban-rendered.yaml" "$RUN_DIR/auto-ban.sql" <<'PY'
+import sys, yaml
+docs = [doc for doc in yaml.safe_load_all(open(sys.argv[1])) if doc]
+config = next(doc for doc in docs if doc.get("kind") == "ConfigMap" and doc["metadata"]["name"] == "autoban")
+open(sys.argv[2], "w").write(config["data"]["auto-ban.sql"])
+PY
 helm template kramerius "$CHART_ROOT" \
   -f "$CHART_ROOT/values.maximal.yaml" -f "$CHART_ROOT/ci/values.ci.yaml" \
   --set observability.detection.enabled=true \
@@ -267,6 +279,14 @@ as_admin --query "INSERT INTO default.nginx_access_logs (timestamp, remote_addr,
 run_runner "http://$WEBHOOK:8080/webhook" >"$RUN_DIR/healthy.log"
 expect "healthy data has no firing detections" 0 "$(as_admin --query "SELECT count() FROM default.detections FINAL WHERE detector='error-budget-burn' AND state='firing'")"
 expect "healthy data sends no webhook" 0 "$(call_count)"
+
+# The detector must select only the client whose post-429 rate stayed high.
+# Events live in three complete, aligned one-minute windows so the test does not
+# depend on the wall-clock phase at which ClickHouse starts.
+trigger_sql="$RUN_DIR/auto-ban.sql"
+as_admin --query "INSERT INTO default.nginx_access_logs (timestamp, remote_addr, actor, rl_client, request_method, request_uri, path, endpoint, status, body_bytes_sent, response_time_ms, http_referer, http_user_agent) SELECT toStartOfInterval(now(), INTERVAL 1 MINUTE) - toIntervalMinute(3 - intDiv(number, 12)) + toIntervalSecond(if(modulo(number,12)<4, 5+modulo(number,12)*4, 22+(modulo(number,12)-4)*4)), '198.51.100.40', '', '198.51.100.40', 'GET', '/', '/', '/auto-ban-bad', if(modulo(number,12)<4,200,429), 1, 1, '', 'ci' FROM numbers(36) UNION ALL SELECT toStartOfInterval(now(), INTERVAL 1 MINUTE) - toIntervalMinute(3 - intDiv(number, 22)) + toIntervalSecond(if(modulo(number,22)<20,5+modulo(number,22),30+modulo(number,22)-20)), '198.51.100.41', '', '198.51.100.41', 'GET', '/', '/', '/auto-ban-backs-off', if(modulo(number,22)<20,200,429), 1, 1, '', 'ci' FROM numbers(66)"
+trigger_candidates="$(as_detector --param_window_minutes=1 --param_sustained_windows=3 --param_min_429=2 --param_backoff_ratio=0.8 --param_query=trigger-test --query "$(cat "$trigger_sql")" --format=JSONEachRow)"
+expect "auto-ban trigger returns only the client that failed to back off" yes "$(printf '%s\n' "$trigger_candidates" | python3 -c 'import json,sys; rows=[json.loads(line) for line in sys.stdin if line.strip()]; print("yes" if len(rows)==1 and rows[0]["target"]=="198.51.100.40/32" else "no")')"
 
 as_admin --query "INSERT INTO default.nginx_access_logs (timestamp, remote_addr, request_method, request_uri, path, endpoint, status, body_bytes_sent, response_time_ms, http_referer, http_user_agent) SELECT now64(3), concat('192.0.2.', toString(number+2)), 'GET', '/', '/', '/burning', 503, 1, 1, '', 'ci' FROM numbers(5)"
 run_runner "http://$WEBHOOK:8080/webhook" >"$RUN_DIR/fire1.log"

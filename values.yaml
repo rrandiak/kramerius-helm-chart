@@ -169,6 +169,26 @@ gateway:
     defaultTtl: 24h
   # Per-fingerprint GCRA limit applied to active automatic throttle decisions.
   autoBan:
+    # Detector-driven temporary decisions are opt-in and require the policy store.
+    enabled: false
+    mode: dryrun
+    schedule: "*/5 * * * *"
+    repeatWindow: 24h
+    ladder: ["0", "1h", "6h", "24h"]
+    maxTtl: 24h
+    maxDecisionsPerRun: 20
+    maxTargetsActive: 500
+    killSwitch: false
+    password: ""
+    existingSecret: ""
+    trigger:
+      min429: 100
+      backoffRatio: 0.8
+      windowMinutes: 5
+      sustainedWindows: 3
+    triggers:
+      cohort:
+        enabled: false
     throttle:
       maxRequests: 30
       windowSeconds: 60

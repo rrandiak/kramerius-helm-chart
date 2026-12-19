@@ -267,6 +267,13 @@ GRANT CREATE TEMPORARY TABLE ON *.* TO detector_reader;
 GRANT POSTGRES ON *.* TO detector_reader;
 {{- end }}
 GRANT INSERT ON default.crawler_verifications TO detector_reader;
+{{- if eq (include "kramerius.gateway.autoBanEnabled" .) "true" }}
+GRANT INSERT ON default.gw_decisions TO detector_reader;
+{{- end }}
+{{- end }}
+
+{{- define "kramerius.gateway.autoBanEnabled" -}}
+{{- ((.Values.gateway | default dict).autoBan | default dict).enabled | default false | toString -}}
 {{- end }}
 
 {{- define "kramerius.observability.mcpEnabled" -}}
@@ -408,6 +415,24 @@ sees. Units and sampling caveats belong in them.
 */}}
 {{- define "kramerius.observability.clickhouseInitSql" -}}
 {{- $root := . -}}
+{{- if eq (include "kramerius.gateway.autoBanEnabled" $root) "true" }}
+CREATE TABLE IF NOT EXISTS default.gw_decisions
+(
+    decided_at DateTime,
+    expires_at DateTime,
+    target String,
+    identity String,
+    detector LowCardinality(String),
+    occurrence UInt8,
+    reason String,
+    evidence String,
+    query String,
+    mode LowCardinality(String),
+    released_at Nullable(DateTime)
+)
+ENGINE = MergeTree()
+ORDER BY (decided_at, target);
+{{- end }}
 {{- $accessTtl := include "kramerius.observability.retentionDays" (dict "root" $root "signal" "accessLogs") -}}
 {{- $anon := (((($root.Values.observability | default dict).clickhouse | default dict).anonymizeAfterDays) | default 0) -}}
 {{- if or (lt (float64 $anon) 0.0) (and (gt (float64 $anon) 0.0) (lt (float64 $anon) 1.0)) -}}{{ fail "observability.clickhouse.anonymizeAfterDays must be 0 or at least 1" }}{{- end }}

@@ -50,6 +50,12 @@ spec:
               app.kubernetes.io/name: detection
               app.kubernetes.io/component: observability
         {{- end }}
+        {{- if eq (include "kramerius.gateway.autoBanEnabled" .) "true" }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: autoban
+              app.kubernetes.io/component: gateway-policy
+        {{- end }}
       ports:
         - protocol: TCP
           port: 8123

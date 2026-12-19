@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from gateway_policy.autoban import DEFAULT_LADDER, parse_ttl, select_decisions
+from gateway_policy.autoban import DEFAULT_LADDER, limit_ladder, parse_ttl, select_decisions
 from gateway_policy.compile import compile_rows
 from gateway_policy.model import target, validate_policy
 from gateway_policy.serve import command_response, slack_verify
@@ -71,6 +71,10 @@ def test_autoban_ladder_selects_steps_and_ttls_with_repeating_last_step():
         ]
         == 3
     )
+
+
+def test_autoban_ladder_is_clamped_to_maximum_ttl():
+    assert limit_ladder(("0", "1h", "6h", "7d"), "24h") == ("0", "1h", "6h", "24h")
 
 
 def test_autoban_repeat_window_includes_boundary_and_excludes_older_history():

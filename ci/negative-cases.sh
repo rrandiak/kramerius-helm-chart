@@ -97,6 +97,20 @@ expect_failure "policy store conflicts with the rollback management client" \
 expect_failure "policy publisher interval must be positive" \
   "gateway.policyStore.publishIntervalSeconds must be at least 1" \
   "${MINIMAL[@]}" --set gateway.policyStore.enabled=true --set gateway.policyStore.publishIntervalSeconds=0
+expect_failure "auto-ban requires the policy store" \
+  "gateway.autoBan.enabled requires gateway.policyStore.enabled" \
+  "${MINIMAL[@]}" --set gateway.managementClient.enabled=false --set gateway.autoBan.enabled=true
+expect_failure "auto-ban requires its detector credential" \
+  "gateway.autoBan.password is required" \
+  "${MINIMAL[@]}" --set gateway.managementClient.enabled=false --set gateway.policyStore.enabled=true \
+  --set gateway.autoBan.enabled=true --set observability.enabled=true --set observability.detection.enabled=true \
+  --set observability.detection.clickhousePassword=ci --set gateway.autoBan.password=
+expect_failure "auto-ban rejects an unknown mode" \
+  "gateway.autoBan.mode must be dryrun or enforce" \
+  "${MINIMAL[@]}" --set gateway.managementClient.enabled=false --set gateway.policyStore.enabled=true \
+  --set gateway.autoBan.enabled=true --set gateway.autoBan.password=ci --set gateway.autoBan.mode=fast \
+  --set observability.enabled=true --set observability.detection.enabled=true \
+  --set observability.detection.clickhousePassword=ci
 expect_failure "Slack route requires its host" "networking.slack.host is required" \
   "${MINIMAL[@]}" --set gateway.policyStore.enabled=true --set gateway.slack.enabled=true \
   --set gateway.slack.signingSecret=ci --set networking.slack.tlsSecretName=slack-tls

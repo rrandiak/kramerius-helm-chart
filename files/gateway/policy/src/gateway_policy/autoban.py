@@ -30,6 +30,15 @@ def parse_ttl(value: str) -> timedelta:
     )
 
 
+def limit_ladder(ladder: tuple[str, ...], max_ttl: str) -> tuple[str, ...]:
+    """Clamp configured steps to the absolute maximum temporary decision TTL."""
+    ceiling = parse_ttl(max_ttl)
+    return tuple(
+        "0" if parse_ttl(ttl) == timedelta(0) else (ttl if parse_ttl(ttl) <= ceiling else max_ttl)
+        for ttl in ladder
+    )
+
+
 def private_address(target: str, target_type: str) -> bool:
     if target_type != "cidr":
         return False
@@ -149,6 +158,7 @@ def run(
     mode: str = "dryrun",
     repeat_window: timedelta = timedelta(hours=24),
     ladder: tuple[str, ...] = DEFAULT_LADDER,
+    max_ttl: str = "24h",
     max_decisions: int = 20,
     max_active: int = 500,
     kill_switch: bool = False,
@@ -157,6 +167,7 @@ def run(
     """Evaluate candidates and, in enforce mode, insert selected bans atomically."""
     if mode not in {"dryrun", "enforce"}:
         raise ValueError("mode must be dryrun or enforce")
+    ladder = limit_ladder(ladder, max_ttl)
     now = now or datetime.now(timezone.utc)
     with conn.transaction():
         # Serialize decider runs so the fuses and occurrence numbers cannot race.

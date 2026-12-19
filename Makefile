@@ -10,7 +10,7 @@ RUN_DIR     := $(CHART_ROOT).run
 .DEFAULT_GOAL := help
 MAKEFLAGS += --no-print-directory
 
-.PHONY: help run stop logs mutation-check policy-gateway-check policy-image policy-release policy-migration-check cleanup-check \
+.PHONY: help run stop logs mutation-check policy-gateway-check autoban-check policy-image policy-release policy-migration-check cleanup-check \
 	check lint render-check negative-check rollout-check values-check netpol-check config-check clickhouse-check detection-check gateway-check redis-check lua-check python-check clickhouse-backup-check blackbox-check smoke-check renovate-config-check vector-check load-check
 
 help: ## Show this help
@@ -30,7 +30,7 @@ logs: ## Follow the local dev stack logs
 
 # ─── Quality gate (CI runs `make check`) ───
 
-check: lint render-check negative-check rollout-check values-check netpol-check config-check clickhouse-check detection-check gateway-check redis-check lua-check python-check clickhouse-backup-check hpa-check vector-check policy-check policy-db-check policy-gateway-check policy-migration-check ## Run every chart check
+check: lint render-check negative-check rollout-check values-check netpol-check config-check clickhouse-check detection-check autoban-check gateway-check redis-check lua-check python-check clickhouse-backup-check hpa-check vector-check policy-check policy-db-check policy-gateway-check policy-migration-check ## Run every chart check
 
 lint: ## helm lint against every values profile
 	@for profile in minimal standard cdk maximal; do \
@@ -64,6 +64,9 @@ clickhouse-check: render-check ## Run the maintenance Job against a real ClickHo
 
 detection-check: render-check ## Run detector transitions against a real ClickHouse and a recording webhook (needs docker/podman)
 	$(CHART_ROOT)ci/detection-cases.sh
+
+autoban-check: render-check ## Run the rendered auto-ban CronJob end to end against ClickHouse, Postgres and the gateway (needs docker/podman)
+	$(CHART_ROOT)ci/autoban-cases.sh
 
 clickhouse-backup-check: render-check ## Exercise full and incremental S3 backups against an S3 server (rclone) (needs docker/podman)
 	$(CHART_ROOT)ci/clickhouse-backup-cases.sh

@@ -1,0 +1,20 @@
+{{- if eq (include "kramerius.gateway.autoBanEnabled" .) "true" }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: autoban
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "kramerius.labels" . | nindent 4 }}
+    app.kubernetes.io/name: autoban
+    app.kubernetes.io/component: observability
+data:
+  auto-ban.sql: |
+{{ .Files.Get "files/observability/detection/auto-ban.sql" | indent 4 }}
+  {{- if ((.Values.gateway.autoBan.triggers | default dict).cohort | default dict).enabled }}
+  auto-ban-cohort.sql: |
+{{ .Files.Get "files/observability/detection/auto-ban-cohort.sql" | indent 4 }}
+  {{- end }}
+  autoban-run.py: |
+{{ .Files.Get "files/observability/autoban-run.py" | indent 4 }}
+{{- end }}

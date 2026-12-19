@@ -1,0 +1,170 @@
+{{- $ab := (.Values.gateway.autoBan | default dict) -}}
+{{- if $ab.enabled }}
+{{- if not (.Values.gateway.policyStore.enabled | default false) }}
+{{- fail "gateway.autoBan.enabled requires gateway.policyStore.enabled" }}
+{{- end }}
+{{- if ne (include "kramerius.observability.detectionEnabled" .) "true" }}
+{{- fail "gateway.autoBan.enabled requires observability.enabled and observability.detection.enabled" }}
+{{- end }}
+{{- if and (not ($ab.password | default "" | trim)) (not ($ab.existingSecret | default "" | trim)) }}
+{{- fail "gateway.autoBan.password is required (or set gateway.autoBan.existingSecret)" }}
+{{- end }}
+{{- if not (has ($ab.mode | default "dryrun") (list "dryrun" "enforce")) }}
+{{- fail "gateway.autoBan.mode must be dryrun or enforce" }}
+{{- end }}
+{{- if not (regexMatch "^[1-9][0-9]*[smhd]$" ($ab.repeatWindow | default "24h")) }}
+{{- fail "gateway.autoBan.repeatWindow must be a positive s/m/h/d duration" }}
+{{- end }}
+{{- if not (regexMatch "^[1-9][0-9]*[smhd]$" ($ab.maxTtl | default "24h")) }}
+{{- fail "gateway.autoBan.maxTtl must be a positive s/m/h/d duration" }}
+{{- end }}
+{{- $ladder := $ab.ladder | default (list "0" "1h" "6h" "24h") }}
+{{- if or (lt (len $ladder) 1) (ne (index $ladder 0) "0") }}
+{{- fail "gateway.autoBan.ladder must start with 0" }}
+{{- end }}
+{{- range $ttl := $ladder }}
+{{- if not (regexMatch "^(0|[1-9][0-9]*[smhd])$" $ttl) }}
+{{- fail "gateway.autoBan.ladder entries must be 0 or positive s/m/h/d durations" }}
+{{- end }}
+{{- end }}
+{{- if lt (int ($ab.trigger.min429 | default 100)) 1 }}
+{{- fail "gateway.autoBan.trigger.min429 must be at least 1" }}
+{{- end }}
+{{- if le (float64 ($ab.trigger.backoffRatio | default 0.8)) 0.0 }}
+{{- fail "gateway.autoBan.trigger.backoffRatio must be greater than zero" }}
+{{- end }}
+{{- if and ((($ab.triggers | default dict).cohort | default dict).enabled | default false) (not (((.Values.observability.detection.detectors | default dict).headerCohort | default dict).enabled | default false)) }}
+{{- fail "gateway.autoBan.triggers.cohort.enabled requires observability.detection.detectors.headerCohort.enabled" }}
+{{- end }}
+{{- if lt (int ($ab.trigger.windowMinutes | default 5)) 1 }}
+{{- fail "gateway.autoBan.trigger.windowMinutes must be at least 1" }}
+{{- end }}
+{{- if lt (int ($ab.trigger.sustainedWindows | default 3)) 1 }}
+{{- fail "gateway.autoBan.trigger.sustainedWindows must be at least 1" }}
+{{- end }}
+{{- $ps := .Values.gateway.policyStore -}}
+{{- $dbhost := include "kramerius.database.jdbcHost" (dict "root" . "role" "gateway") -}}
+{{- $dbport := include "kramerius.database.jdbcPort" (dict "root" . "role" "gateway") -}}
+{{- $db := fromJson (include "kramerius.database.roleConfig" (dict "root" . "role" "gateway")) -}}
+{{- $image := .Values.gateway.image.policy -}}
+{{- $d := .Values.observability.detection -}}
+{{- $c := .Values.observability.clickhouse -}}
+{{- $hc := (($d.detectors | default dict).headerCohort | default dict) -}}
+{{- $schedule := $ab.schedule | default "*/5 * * * *" -}}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: autoban
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "kramerius.labels" . | nindent 4 }}
+    app.kubernetes.io/name: autoban
+    app.kubernetes.io/component: gateway-policy
+spec:
+  schedule: {{ $schedule | quote }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: 240
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: autoban
+            app.kubernetes.io/component: gateway-policy
+        spec:
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+          containers:
+            - name: autoban
+              image: {{ $image.repository }}:{{ $image.tag | default .Chart.Version }}
+              imagePullPolicy: {{ $image.pullPolicy | default "IfNotPresent" }}
+              command: ["python3", "/autoban/autoban-run.py"]
+              env:
+                - name: CH_HOST
+                  value: {{ include "kramerius.observability.clickhouseName" . | quote }}
+                - name: CLICKHOUSE_USER
+                  value: detector
+                - name: CLICKHOUSE_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "kramerius.observability.detectionSecretName" . }}
+                      key: clickhouse-password
+                - name: WEBHOOK_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "kramerius.observability.detectionSecretName" . }}
+                      key: webhook-url
+                      optional: true
+                - name: PGHOST
+                  value: {{ $dbhost | quote }}
+                - name: PGPORT
+                  value: {{ $dbport | toString | quote }}
+                - name: PGDATABASE
+                  value: {{ $db.jdbc.database | default "gateway" | quote }}
+                - name: PGUSER
+                  value: gateway_autoban
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "kramerius.gateway.autoBanSecretName" . }}
+                      key: password
+                - name: AUTO_BAN_MODE
+                  value: {{ $ab.mode | default "dryrun" | quote }}
+                - name: REPEAT_WINDOW
+                  value: {{ $ab.repeatWindow | default "24h" | quote }}
+                - name: MAX_TTL
+                  value: {{ $ab.maxTtl | default "24h" | quote }}
+                - name: LADDER
+                  value: {{ join "," ($ab.ladder | default (list "0" "1h" "6h" "24h")) | quote }}
+                - name: MAX_DECISIONS
+                  value: {{ $ab.maxDecisionsPerRun | default 20 | toString | quote }}
+                - name: MAX_ACTIVE
+                  value: {{ $ab.maxTargetsActive | default 500 | toString | quote }}
+                - name: KILL_SWITCH
+                  value: {{ $ab.killSwitch | default false | toString | quote }}
+                - name: MIN_429
+                  value: {{ $ab.trigger.min429 | default 100 | toString | quote }}
+                - name: BACKOFF_RATIO
+                  value: {{ $ab.trigger.backoffRatio | default 0.8 | toString | quote }}
+                - name: WINDOW_MINUTES
+                  value: {{ $ab.trigger.windowMinutes | default 5 | toString | quote }}
+                - name: SUSTAINED_WINDOWS
+                  value: {{ $ab.trigger.sustainedWindows | default 3 | toString | quote }}
+                - name: COHORT_ENABLED
+                  value: {{ (((($ab.triggers | default dict).cohort | default dict).enabled) | default false) | toString | quote }}
+                - name: COHORT_MIN_IPS
+                  value: {{ $hc.minIps | default 200 | toString | quote }}
+                - name: COHORT_MIN_ASNS
+                  value: {{ $hc.minAsns | default 3 | toString | quote }}
+                - name: COHORT_MAX_COOKIE_PCT
+                  value: {{ $hc.maxCookiePct | default 1 | toString | quote }}
+                - name: COHORT_MAX_ENDPOINTS
+                  value: {{ $hc.maxEndpoints | default 6 | toString | quote }}
+              volumeMounts:
+                - name: autoban
+                  mountPath: /autoban
+                  readOnly: true
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  cpu: 500m
+                  memory: 512Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+          volumes:
+            - name: autoban
+              configMap:
+                name: autoban
+                defaultMode: 0444
+{{- end }}

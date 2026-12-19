@@ -6,6 +6,10 @@ app.kubernetes.io/name: gateway
 app.kubernetes.io/component: gateway
 {{- end }}
 
+{{- define "kramerius.gateway.autoBanSecretName" -}}
+{{- (((.Values.gateway | default dict).autoBan | default dict).existingSecret | default "") | trim | default "gateway-autoban" -}}
+{{- end }}
+
 {{/*
 Management client (FastAPI) labels.
 */}}

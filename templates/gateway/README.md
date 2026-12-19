@@ -438,6 +438,47 @@ they do not create decisions. Automatic bans require an expiry for a meaningful
 `Retry-After`; malformed or absent expiries remain enforced fail-closed and use a
 60-second response hint.
 
+### Automatic ban detection
+
+The opt-in `autoban` CronJob compares completed access-log windows for clients that
+continue at the same rate after receiving 429 responses. It groups by the limiter
+identity (`actor` when present, otherwise `rl_client`) and writes `/32` client-IP
+targets. Private addresses are excluded again by `gwctl`, and the policy-store
+allowlist is checked before any decision. An optional header-cohort trigger can
+create fingerprint `throttle` decisions; it never bans an entire cohort.
+
+The first detection in `repeatWindow` is recorded and notified without enforcement.
+Later detections follow `ladder`, capped by `maxTtl`. `maxDecisionsPerRun`,
+`maxTargetsActive`, and `killSwitch` stop enforcement when their safety limit is
+reached. Every candidate, including dry-run and skipped candidates, is recorded
+in ClickHouse `default.gw_decisions` with its evidence and rerunnable SQL.
+
+Automatic decisions require both `gateway.policyStore.enabled` and
+`observability.detection.enabled`. The detector uses the `detector` ClickHouse
+credential and writes only the audit table; `gateway_autoban` is a restricted
+PostgreSQL login provisioned by the policy service migration. Set a month aside in
+`dryrun`, review the target and TTL distribution in `gw_decisions`, then switch to
+`enforce` with a conservative decision cap.
+
+| Value | Default | Description |
+|---|---:|---|
+| `gateway.autoBan.enabled` | `false` | Render the detector CronJob, audit table and restricted credentials. |
+| `gateway.autoBan.mode` | `dryrun` | `dryrun` records and notifies; `enforce` writes temporary policy decisions. |
+| `gateway.autoBan.schedule` | `*/5 * * * *` | Cron schedule; leave enough time for the 240-second job deadline. |
+| `gateway.autoBan.trigger.min429` | `100` | Minimum 429 responses in each qualifying window. |
+| `gateway.autoBan.trigger.backoffRatio` | `0.8` | Minimum post-429/pre-429 request-rate ratio. |
+| `gateway.autoBan.trigger.windowMinutes` | `5` | Length of each access-log comparison window. |
+| `gateway.autoBan.trigger.sustainedWindows` | `3` | Consecutive qualifying windows required. |
+| `gateway.autoBan.repeatWindow` | `24h` | History interval used to choose the escalation step. |
+| `gateway.autoBan.ladder` | `[0, 1h, 6h, 24h]` | Step 0 records only; later steps define temporary TTLs. |
+| `gateway.autoBan.maxTtl` | `24h` | Hard maximum TTL even if a ladder step is longer. |
+| `gateway.autoBan.maxDecisionsPerRun` | `20` | Run fuse; exceeding it enforces nothing in that run. |
+| `gateway.autoBan.maxTargetsActive` | `500` | Maximum active automatic targets. |
+| `gateway.autoBan.killSwitch` | `false` | When true, skips enforcement. |
+| `gateway.autoBan.password` | `""` | Required password for `gateway_autoban` unless `existingSecret` is set. |
+| `gateway.autoBan.existingSecret` | `""` | Existing Secret with a `password` key for the restricted writer. |
+| `gateway.autoBan.triggers.cohort.enabled` | `false` | Also evaluate header fingerprints for throttling. |
+
 ```yaml
 gateway:
   error429Info: ""               # e.g. "Contact support@example.com to request higher limits."

@@ -882,6 +882,14 @@ what the instance has actually been doing.
 
 ## Detection
 
+Gateway automatic-ban detection is a separate, opt-in CronJob named `autoban`.
+It uses the detector ClickHouse credential to read bounded access-log windows and
+insert decisions into `default.gw_decisions`; the detector account receives INSERT
+on that table only when `gateway.autoBan.enabled` is true. The policy store owns
+the restricted PostgreSQL writer and enforcement state. See the [gateway automatic
+ban configuration](../gateway/README.md#automatic-ban-detection) for values and
+the month-long dry-run rollout.
+
 When `observability.detection.enabled=true`, a CronJob runs each enabled SQL
 detector on the configured schedule. The detector account can read telemetry and
 write only `default.detections`; each notification includes the SQL that found

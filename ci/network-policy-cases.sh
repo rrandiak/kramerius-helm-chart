@@ -11,6 +11,8 @@ helm template kramerius "$CHART_ROOT" -f "$CHART_ROOT/values.maximal.yaml" \
   -f "$CHART_ROOT/ci/values.ci.yaml" \
   --set networkPolicies.enabled=true \
   --set observability.detection.enabled=true --set observability.detection.clickhousePassword=ci \
+  --set gateway.managementClient.enabled=false \
+  --set gateway.policyStore.enabled=true --set gateway.autoBan.enabled=true --set gateway.autoBan.password=ci \
   --set observability.clickhouse.backup.enabled=true --set observability.clickhouse.backup.url=https://s3.example.org/b --set observability.clickhouse.backup.accessKeyId=ci --set observability.clickhouse.backup.secretAccessKey=ci \
   --set observability.blackbox.enabled=true \
   --set 'networkPolicies.ingressController.namespaceSelector.matchLabels.kubernetes\.io/metadata\.name=ingress-nginx' \
@@ -47,8 +49,8 @@ def matches(selector, labels):
     return True
 
 rules = {
-    "clickhouse-ingress": ("clickhouse", ["gateway-openresty", "blackbox-vector", "otel-collector", "hyperdx", "mcp-clickhouse", "clickhouse-maintenance", "detection", "clickhouse-backup"]),
-    "gateway-redis-ingress": ("gateway-redis", ["gateway-openresty", "gateway-management-client"]),
+    "clickhouse-ingress": ("clickhouse", ["gateway-openresty", "blackbox-vector", "otel-collector", "hyperdx", "mcp-clickhouse", "clickhouse-maintenance", "detection", "autoban", "clickhouse-backup"]),
+    "gateway-redis-ingress": ("gateway-redis", ["gateway-openresty", "gateway-policy-service" if "gateway-policy-service" in pods else "gateway-management-client"]),
     "mongodb-ingress": ("mongodb", ["hyperdx"]),
     "hyperdx-ingress": ("hyperdx", []),
     "mcp-clickhouse-ingress": ("mcp-clickhouse", []),

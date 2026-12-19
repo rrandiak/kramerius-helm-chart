@@ -71,6 +71,13 @@ spec:
                 secretKeyRef:
                   name: {{ $dbsecret }}
                   key: password
+            {{- if ($.Values.gateway.autoBan.enabled | default false) }}
+            - name: GWCTL_AUTOBAN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kramerius.gateway.autoBanSecretName" $ }}
+                  key: password
+            {{- end }}
             - name: GWCTL_REDIS_URL
               value: "redis://gateway-redis.{{ .Values.namespace }}.svc.cluster.local:6379/0"
             {{- if or $rd.existingSecret $rd.password }}

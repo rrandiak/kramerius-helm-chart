@@ -220,6 +220,7 @@ def autoban() -> None:
 @click.option("--mode", type=click.Choice(["dryrun", "enforce"]), required=True)
 @click.option("--repeat-window", default="24h", show_default=True)
 @click.option("--ladder", default=",".join(DEFAULT_LADDER), show_default=True)
+@click.option("--max-ttl", default="24h", show_default=True)
 @click.option("--max-decisions-per-run", type=click.IntRange(min=0), default=20, show_default=True)
 @click.option("--max-active", type=click.IntRange(min=0), default=500, show_default=True)
 @click.option("--kill-switch", is_flag=True)
@@ -229,6 +230,7 @@ def autoban_run(
     mode: str,
     repeat_window: str,
     ladder: str,
+    max_ttl: str,
     max_decisions_per_run: int,
     max_active: int,
     kill_switch: bool,
@@ -260,6 +262,7 @@ def autoban_run(
                 mode=mode,
                 repeat_window=repeat,
                 ladder=ladder_values,
+                max_ttl=max_ttl,
                 max_decisions=max_decisions_per_run,
                 max_active=max_active,
                 kill_switch=kill_switch,
