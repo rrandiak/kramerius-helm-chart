@@ -29,7 +29,9 @@ check_render() {
   fi
 
   if ! python3 - "$case" "$manifest" <<'PY'; then
+import re
 import sys
+
 import yaml
 
 case, manifest = sys.argv[1], sys.argv[2]
@@ -71,6 +73,10 @@ elif case == "policy-database-provisioned":
     assert not find("Deployment", "gateway-policy-service"), "the publisher must not run before the import"
     lua = find("ConfigMap", "gateway-openresty-lua")["data"]["ratelimit_config.lua"]
     assert "policy_store = false" in lua, "the gateway must keep reading gw:state until the cutover"
+elif case == "session-affinity-disabled":
+    lua = find("ConfigMap", "gateway-openresty-lua")["data"]["ratelimit_config.lua"]
+    affinity = lua.split("session_affinity = {", 1)[1]
+    assert re.search(r"^\s*enabled\s*=\s*false,", affinity, re.M), "gateway.sessionAffinity.enabled=false must reach the balancer"
 else:
     raise SystemExit(f"unknown case {case}")
 PY
@@ -96,5 +102,8 @@ check_render tomcat-logs-existing-claim "${STANDARD[@]}" \
 
 check_render policy-database-provisioned "${STANDARD[@]}" \
   --set gateway.policyStore.database.provision=true
+
+check_render session-affinity-disabled "${STANDARD[@]}" \
+  --set gateway.sessionAffinity.enabled=false
 
 exit "$failed"

@@ -235,8 +235,8 @@ gateway:
 `gateway.sessionAffinity.refreshIntervalSeconds` and picks a pod by rendezvous
 (highest-random-weight) hashing on the client IP. One client keeps reaching the same
 Kramerius pod; adding or removing a pod only moves the clients of that pod. A failed
-connection is retried on the next-ranked pod. Controlled by
-`gateway.sessionAffinity.enabled`.
+connection is retried on the next-ranked pod. `gateway.sessionAffinity.enabled: false`
+switches to round-robin across the pods.
 
 **kramerius-agents** — with `agents.enabled`, the MCP endpoint and the agent documents (`/mcp`, `/llms.txt`, `/agents/`, `/openapi.json` and the two `openapi.json`/`swagger.json` paths agents guess under `/search/api/client/v7.0/`) are served by the gateway pod or sent to the `kramerius-agents` Service, through the same rate limits and access logs. See [`../agents/README.md`](../agents/README.md).
 

@@ -106,7 +106,8 @@ return {
   },
   session_affinity = {
     {{- $sa := .Values.gateway.sessionAffinity | default dict }}
-    enabled          = {{ $sa.enabled | default true }},
+    {{- /* hasKey, not `default true`: default treats an explicit false as unset. */}}
+    enabled          = {{ ternary $sa.enabled true (hasKey $sa "enabled") }},
     refresh_interval = {{ $sa.refreshIntervalSeconds | default 5 }},
     backends = {
       { name = "public",  dns_name = "kramerius-public.{{ .Values.namespace }}.svc.cluster.local",  port = 8080, fallback = "http://kramerius-public.{{ .Values.namespace }}.svc.cluster.local:8080" },
