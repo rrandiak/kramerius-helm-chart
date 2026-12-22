@@ -18,9 +18,9 @@ All notable changes to this chart are documented here. This project follows
 - Added opt-in NetworkPolicies for data stores and MCP servers (`networkPolicies.enabled`).
 - Added CPU-based public application autoscaling with readiness gating and disruption protection (`krameriusPublic.autoscaling.enabled`).
 - Added per-pod GeoIP downloads, gateway HTTP probes, and node failure tolerations (`observability.enabled`, `gateway.nodeFailureTolerationSeconds`).
-- Added a PostgreSQL policy store, snapshot publisher, `gwctl`, and Slack policy service (`gateway.policyStore.enabled`, `gateway.policyStore.database.provision`).
+- Added a PostgreSQL policy store, snapshot publisher, `gwctl`, and Slack policy service (`gateway.policyStore.enabled`, `gateway.policyStore.database.provision`). The legacy management client stays available, off by default, as the rollback path and is planned for removal in 2.0.0 (`gateway.managementClient.enabled`).
 - Added automatic temporary bans from detection decisions, with dry-run mode and an enforcement switch (`gateway.autoBan.enabled`, `gateway.autoBan.mode`).
-- Added multi-replica gateways with rendezvous client affinity and bounded GCRA peer synchronization (`gateway.replicas`).
+- Added multi-replica gateways with bounded GCRA peer synchronization (`gateway.replicas`).
 - Added kramerius-agents: the public MCP server over the Kramerius client API and the agent documents (`/llms.txt`, `/agents/…`), served through the gateway (`agents.enabled`, `agents.mcp.enabled`).
 - Added a client header fingerprint on every access-log row (`hdr_fp`, `header_names`, Accept*, Sec-CH-UA*, Sec-Fetch-*) and logging of chosen extra headers (`gateway.accessLog.extraHeaders`, `gateway.accessLog.fingerprintIgnoreHeaders`).
 - Added a terms-of-service `Link` header on every gateway response (`gateway.termsOfServiceUrl`).
@@ -30,7 +30,7 @@ All notable changes to this chart are documented here. This project follows
 
 ### Changed
 
-- Gateway upstream selection uses rendezvous hashing for source-IP affinity (`gateway.sessionAffinity.enabled`).
+- Gateway backend pod selection uses rendezvous hashing on the client IP, so scaling Kramerius moves only the clients of added or removed pods (`gateway.sessionAffinity.enabled`).
 - Gateway rate-limit state can be published as a versioned Redis snapshot from PostgreSQL; gateways continue serving the last snapshot during a policy database outage (`gateway.policyStore.enabled`).
 - The ClickHouse maintenance hook now applies schema, column comments, curated views, MCP and detector roles, retention, and deploy metadata (`observability.enabled`).
 - Worker groups inherit resource defaults unless overridden (`workersDefaults.resources`).
@@ -49,13 +49,16 @@ All notable changes to this chart are documented here. This project follows
 
 - Removed the shared GeoIP data PVC and replaced it with per-pod ephemeral downloads (`observability.enabled`).
 - Removed the legacy GeoIP download Job and CronJob (`observability.vector.geoip`).
+- Removed the `clickhouse-init` Job and ConfigMap and the `clickhouse-ttl-90d` Job; the `clickhouse-maintenance` hook replaces them (`observability.enabled`).
 - Removed unused chart values `gateway.rateLimits`, `gateway.downloadLimits`, and `gateway.rateLimitWhitelist`; render now rejects them.
 
 ## Upgrade notes
 
 With unchanged values, Helm deletes the former `vector-data` PVC because it is no longer
 rendered. It held GeoIP MMDB files only; gateway pods download those files into per-pod
-`emptyDir` volumes. Helm also removes the former GeoIP Job and CronJob. Values for those
+`emptyDir` volumes. Helm also removes the former GeoIP Job, CronJob and `geoip-scripts` ConfigMap, and the
+`clickhouse-init` Job and ConfigMap and `clickhouse-ttl-90d` Job, whose work the
+`clickhouse-maintenance` hook now does on every install and upgrade. Values for those
 removed resources are rejected by the new render guards.
 
 Readiness probes now render for kramerius-public and kramerius-curator using the chart

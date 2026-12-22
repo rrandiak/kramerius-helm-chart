@@ -6,8 +6,9 @@ process profile subsets, and are individually scalable. Workers pull jobs by reg
 stable per-pod DNS address with Process Manager; Process Manager then calls back into each pod
 to dispatch individual tasks.
 
-Workers have no direct database connection. All persistent state (job status, queue) lives in
-Process Manager. Workers communicate exclusively via the Process Manager HTTP API.
+Job state (status, queue) lives in Process Manager, and workers talk to it over its HTTP API.
+Their `configuration.properties` still carries the Kramerius JDBC settings from `databases.*`,
+because the processes they run read and write the Kramerius database.
 
 ## Position in the Stack
 
@@ -38,6 +39,7 @@ One set of resources is created **per worker group** defined in `workerGroups`:
 | Service (headless) | `worker-<name>` | `clusterIP: None`; enables stable per-pod DNS |
 | ServiceAccount | `worker-<name>` | Dedicated per group |
 | ConfigMap | `worker-<name>-config` | Rendered `configuration.properties`, `mail.properties`, `server.xml`, `lp.xml` |
+| ConfigMap | `workers-logging` | Tomcat `logging.properties`, shared by all groups |
 
 The headless Service is critical: it gives each pod the DNS name
 `<pod>.<svc>.<namespace>.svc.cluster.local` that workers advertise back to Process Manager
@@ -47,10 +49,11 @@ for dispatch callbacks.
 
 | Mount path in pod | Volume source | Access mode | Purpose |
 |---|---|---|---|
-| `/usr/local/tomcat/logs` | `tomcat-logs-<name>` (volumeClaimTemplates) | ReadWriteOnce | Per-pod Tomcat and Catalina logs |
-| `/root/.processplatform` | `process-logs` PVC (`workersDefaults.processLogs`) | ReadWriteMany | Shared process platform log output across all worker groups |
+| `/usr/local/tomcat/logs` | `worker-tomcat-logs` (`tomcatLogs`) | ReadWriteOnce per pod by default | Tomcat and Catalina logs |
+| `/root/.processplatform` | `worker-process-logs` (`processLogs`) | ReadWriteOnce per pod by default | Process platform log output |
+| `/root/.kramerius4/lp.xml` | `worker-<name>-config` key `lp.xml` | ReadOnly | Always mounted; empty when no `lpXml` is set |
 | `/root/.kramerius4/mail.properties` | `worker-<name>-config` key `mail.properties` | ReadOnly | Worker mail transport configuration |
-| `/root/.kramerius4/javaagents/` | `javaagents` PVC (from `storages.javaagents`) | ReadOnlyMany | Shared javaagent JARs; zero-to-many per group |
+| javaagent paths | `javaagents-dir` (`storages.javaagents`) | ReadOnly | Only when `javaagents` or OTel is configured |
 | `/data/akubra/objectStore` | Akubra object store PVC | ReadWriteMany | Object storage (when process types require it) |
 | `/data/akubra/datastreamStore` | Akubra datastream PVC | ReadWriteMany | Datastream storage |
 | `/data/imageserver` | imageserver media PVC | ReadWriteMany | Image derivatives |
@@ -59,9 +62,12 @@ for dispatch callbacks.
 | `/data/import/*` | import PVC(s) | ReadWriteMany | Source ingest directories; multiple import volumes supported |
 | any path | `extra-<name>` (`workerGroups[].extraMounts`) | depends on backend | Per-group NFS export or existing PVC at an arbitrary path |
 
-The `tomcat-logs` PVC is per-pod via `volumeClaimTemplates`. All other volumes are shared across
-group replicas. The `process-logs` PVC (`workersDefaults.processLogs`) is shared across **all** worker
-groups; each pod writes to its own subdirectory under `/root/.processplatform`.
+Both log volumes follow `type` like the other components: `pvc` (default) is a
+`volumeClaimTemplate`, one ReadWriteOnce PVC per pod; `nfs` is an inline NFS volume; and
+`existingClaim` mounts an existing PVC. With `nfs` or `existingClaim` the volume is shared by
+every pod of the group. Tomcat logs then go to a subdirectory named after the pod; process
+logs need no subdirectory, because the process platform already writes one per pod. All other
+volumes are shared across group replicas.
 
 ## Configuration
 
@@ -76,8 +82,7 @@ workerGroups:
     replicas: 1
     workerLoopSleepSecs: 10
     workerLoopPrintSecs: 30
-    env:
-      CATALINA_OPTS: "-Xms512M -Xmx2G"
+    catalinaOptsMemory: "-Xms512M -Xmx2G"
     resources:
       requests:
         cpu: 250m
@@ -118,12 +123,15 @@ jobs and another to fast re-index tasks.
 
 ### Javaagent and OTel
 
-Each group supports zero-to-many javaagents via the commons-tomcat helpers. The JAR is sourced
-from the shared `javaagents` PVC. OpenTelemetry settings are taken from
-`observability.otel.workersDefault` (with optional per-group `otel` override).
+Each group supports zero-to-many javaagents (`workersDefaults.javaagents` and the group's
+own). The JARs come from the shared `javaagents` storage. OpenTelemetry settings are taken
+from `observability.otel.workersDefault` (with optional per-group `otel` override).
 
-The final `CATALINA_OPTS` is assembled by the chart: `catalinaOptsMemory` +
-javaagent flags + OTEL flags + `catalinaOptsExtra`.
+The chart assembles `CATALINA_OPTS` as `catalinaOptsMemory` + javaagent flags +
+`catalinaOptsExtra`; `catalinaOptsOverride` replaces it entirely. `env.CATALINA_OPTS` is
+**ignored**, so set the heap in `catalinaOptsMemory`. OTel flags go to
+`JAVA_TOOL_OPTIONS` instead, because plugin jobs run in child JVMs that the worker starts
+with plain `java`: they ignore `CATALINA_OPTS` but inherit the environment.
 
 ```yaml
 workerGroups:
@@ -158,16 +166,18 @@ at `/root/.kramerius4/mail.properties`. Values are key-value maps (not raw strin
 
 ### server.xml and lp.xml Overrides
 
-Both `serverXml` and `lpXml` under each group's `config` are mounted verbatim when non-empty.
-If group values are empty, `workersDefaults.config.serverXml` and `workersDefaults.config.lpXml` are used as defaults.
+Group values win; when they are empty, `workersDefaults.config.serverXml` and
+`workersDefaults.config.lpXml` are used. `server.xml` is mounted only when non-empty, so an
+empty value keeps the image's file. `lp.xml` is **always** mounted, as an empty file when
+both values are empty, so it replaces any `lp.xml` the image might ship.
 `lpXml` configures the Logs Platform XML descriptor specific to Kramerius process logging.
 
 ```yaml
 workerGroups:
   - name: curator
     config:
-      serverXml: ""    # leave empty to use image default
-      lpXml: ""        # leave empty to use image default
+      serverXml: ""    # empty keeps the image's server.xml
+      lpXml: ""        # empty mounts an empty lp.xml
 ```
 
 ### Extra Mounts per Group
@@ -230,10 +240,11 @@ config-dir `emptyDir` — kubelet mounts the parent first, the same way the buil
 Changes to `extraMounts` roll the group's pods automatically: `kramerius.checksum.workerPod`
 hashes the whole group.
 
-### Shared Tomcat Logs PVC
+### Tomcat Logs
 
-All worker StatefulSets share the same PVC configuration object (`workersDefaults.tomcatLogs`) but each
-StatefulSet creates its **own** `volumeClaimTemplates` entry, so PVC names are scoped per group.
+`workersDefaults.tomcatLogs` applies to every group unless the group sets its own
+`tomcatLogs`. With `type: pvc`, each StatefulSet has its own `volumeClaimTemplates`
+entry, so PVCs are per pod and scoped per group.
 
 ```yaml
 workersDefaults:
@@ -246,11 +257,12 @@ workersDefaults:
     nfsPath: ""
 ```
 
-### Process Logs PVC
+### Process Logs
 
-The `workersDefaults.processLogs` PVC is a single shared volume mounted at `/root/.processplatform` in
-every worker pod across all groups. Pods are expected to write to subdirectories named after
-the pod name to avoid collisions.
+`workersDefaults.processLogs` (or a group's own `processLogs`) is mounted at
+`/root/.processplatform`. With the default `type: pvc` every pod gets its own PVC; with
+`nfs` or `existingClaim` all pods of the group share the volume, each writing to its own
+subdirectory.
 
 ```yaml
 workersDefaults:
@@ -265,14 +277,14 @@ workersDefaults:
 
 ## Resource Requests / Limits
 
-Defined per group. Defaults apply when `resources` is omitted from a group entry.
+`workersDefaults.resources`, deep-merged with the group's own `resources` (the group wins).
 
 | | Request | Limit |
 |---|---|---|
 | CPU | 250m | 1500m |
 | Memory | 640Mi | 3Gi |
 
-Adjust memory limit in tandem with `CATALINA_OPTS` `-Xmx`. Import-heavy groups may require
+Adjust memory limit in tandem with the `-Xmx` in `catalinaOptsMemory`. Import-heavy groups may require
 larger CPU limits during peak ingest.
 
 ## Dependencies
@@ -280,17 +292,15 @@ larger CPU limits during peak ingest.
 | Component | Protocol | Purpose |
 |---|---|---|
 | `process-manager` | HTTP | Job dispatch and callback; workers register their pod URL |
-| `lock-server` | HTTP | Distributed lock for operations that must not run concurrently |
+| `lock-server` | Hazelcast TCP 5701 | Distributed lock for operations that must not run concurrently |
+| `database` | PostgreSQL | Kramerius database, used by the processes the worker runs |
 | `storage-akubra` | filesystem (PVC) | Object and datastream storage access |
 | `storage-import` | filesystem (PVC) | Source material for ingest processes |
 | `storage-media` | filesystem (PVC) | Image/audio/PDF derivative storage |
-| `commons-tomcat` | config | `CATALINA_OPTS`, javaagent wiring, logging ConfigMap |
 | `keycloak` | config | Keycloak section in worker `configuration.properties` |
 
 ## Notes
 
-- **No database connection.** Workers intentionally have no JDBC wiring. All job state is owned
-  by Process Manager.
 - **Headless Service is mandatory.** Without a headless Service the stable per-pod DNS name
   (`<pod>.<svc>.<ns>.svc.cluster.local`) is not resolvable. Process Manager uses this address
   for dispatch callbacks. Removing or patching the headless Service will break job delivery.
@@ -304,8 +314,5 @@ larger CPU limits during peak ingest.
 - **Profile subsets and replicas are independent knobs.** You can have a single-replica group
   for serial imports and a 3-replica group for parallel re-indexing, each with different profile
   subsets, using the same worker image.
-- **processLogs PVC is shared across groups.** Ensure the `storageClass` supports
-  `ReadWriteMany`. With NFS this is straightforward; with block storage a different access mode
-  strategy is needed.
-- **OTel in CATALINA_OPTS.** OTel JVM flags are appended via observability settings when enabled,
-  and merged into worker `CATALINA_OPTS`.
+- **Shared log volumes need ReadWriteMany.** Only with `existingClaim` on more than one pod;
+  the default per-pod PVCs work with any storage class.

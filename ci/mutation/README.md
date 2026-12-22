@@ -15,8 +15,8 @@ Survivors include the source line before and after the mutation. A survivor can 
 missing test or dead code; both are worth a look. The report is evidence for follow-up
 work, not a reason to weaken the existing checks.
 
-The SQL group is currently commented out in `targets.yaml` because this base does not
-contain `ci/detection-cases.sh`. Enable it when that test script is available.
+Groups are defined in `targets.yaml`: `lua`, the gateway cache, chart templates, and `sql`
+(the detection queries, tested by `ci/detection-cases.sh`).
 
 ## Sharing the machine
 

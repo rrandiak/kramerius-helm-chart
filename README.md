@@ -25,7 +25,7 @@ Helm chart for deploying Kramerius 7 on Kubernetes.
 | Solr / Index | [`templates/index-solr/README.md`](templates/index-solr/README.md) |
 | Observability | [`templates/observability/README.md`](templates/observability/README.md) |
 | Detection, blackbox ingestion, ClickHouse backups, and mcp-clickhouse | [`templates/observability/README.md`](templates/observability/README.md) — `observability.detection.enabled`, `observability.blackbox.enabled`, `observability.clickhouse.backup.enabled`, `observability.mcp.enabled` |
-| Data-store and MCP NetworkPolicies | [`templates/observability/README.md`](templates/observability/README.md) — `networkPolicies.enabled` |
+| Data-store and MCP NetworkPolicies | [`templates/network-policies/README.md`](templates/network-policies/README.md) — `networkPolicies.enabled` |
 
 ## Architecture
 
@@ -102,7 +102,7 @@ helmCharts:
     repo: https://rrandiak.github.io/kramerius-helm-chart
     releaseName: kramerius
     namespace: kramerius
-    version: 1.0.0
+    version: 1.4.0
     valuesFile: values.yaml
 ```
 

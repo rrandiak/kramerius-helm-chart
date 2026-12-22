@@ -1,11 +1,12 @@
 # Gateway — core workload and infrastructure values
 # Covers: image, proxy settings, Redis storage, user resolution, management API, error pages, resources.
 #
-# Access logs: OpenResty writes JSON access lines to stdout (`json_log` in nginx.conf). Ingestion into
-# ClickStack (e.g. Vector → ClickHouse → HyperDX) is handled outside this chart — there is no ELK/Filebeat sidecar.
+# Access logs: with observability.enabled, a Vector sidecar ships them to ClickHouse; otherwise
+# OpenResty writes JSON access lines to stdout for an external collector.
 #
-# NOTE: all access control rules (endpoint groups, user definitions, limits, peak hours, bans) are NOT set here.
-# They are managed at runtime via the management client / API and stored in Redis.
+# NOTE: access control (profiles, rules, peak hours, bans, allowlist) is NOT set here. It is
+# runtime policy in Redis, written by the legacy management client (gw:state) or, with
+# policyStore.enabled, published from PostgreSQL (gw:snapshot). See templates/gateway/README.md.
 
 gateway:
   # Gateway replicas. GCRA charges sync between replicas; the shared dict remains local.
@@ -254,20 +255,19 @@ gateway:
     dnsCacheSeconds: 30
     socketTimeoutMs: 3000
 
-  # Management API — single API for all runtime configuration:
-  # rate limits, download limits, peak hours, and ban management.
+  # Legacy: injected into the management client as MANAGEMENT_API_SECRET, which nothing
+  # reads any more (there is no JSON API). Kept so existing values still render.
   managementApi:
-    # Shared secret required for all management API calls.
     secret: ""
     # When set: MANAGEMENT_API_SECRET env var sourced from secretKeyRef (key: "secret").
     existingSecret: ""
 
-  # Management client — Python web app and CLI for managing rules, limits, peak hours, bans.
-  # Deployed as a single-replica pod. The app.py and requirements.txt are stored in a ConfigMap
-  # and mounted at startup; dependencies are installed via pip. The managementApi.secret is
-  # injected as an environment variable.
+  # Legacy management client: web UI (no auth of its own; protect networking.gatewayManager
+  # with ingress annotations) and Slack command for gw:state. Kept as the rollback path for
+  # policyStore; planned for removal in 2.0.0. The app comes from ConfigMaps; dependencies
+  # are installed with pip at startup.
   managementClient:
-    enabled: true
+    enabled: false
     port: 8080
     slack:
       # For POST /slack/commands signature verification (Slack app → Slash Commands → Request URL).

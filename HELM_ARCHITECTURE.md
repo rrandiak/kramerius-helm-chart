@@ -15,8 +15,8 @@ kramerius/
 ├── values.standard.yaml           # standard deployment preset (Akubra, CNPG)
 ├── values.cdk.yaml                # CDK deployment preset (no Akubra, cache DB)
 ├── files/
-│   ├── gateway/                   # nginx.conf, Lua, management client assets (.Files.Get)
-│   └── observability/             # GeoIP download script, HyperDX dashboard JSON
+│   ├── gateway/                   # nginx.conf, Lua, legacy management client, policy/ (gwctl image source)
+│   └── observability/             # maintenance, detection, backup and GeoIP scripts; detector SQL; HyperDX dashboard JSON
 └── templates/
     ├── _helpers.tpl               # chart-wide: labels, checksums, pod anti-affinity, …
     ├── namespace.yaml
@@ -35,6 +35,7 @@ kramerius/
     ├── kramerius-public/
     ├── lock-server/
     ├── networking/
+    ├── network-policies/          # optional ingress NetworkPolicies for data stores and MCP
     ├── observability/
     ├── process-manager/
     ├── storage-akubra/
@@ -114,13 +115,14 @@ Status reflects **Kubernetes manifests** (`*.yaml`) and **Helm helpers** under `
 | `cdk/` | — | `kramerius.cdk.configurationProperties.part`; `values.part.yaml`, `README.md` |
 | `commons-kramerius/` | — | `kramerius.commonsKrameriusConfigurationPropertyMap`, `kramerius.configurationProperties.commonsKrameriusSection`, `kramerius.configurationProperties.{section,extraToString,baseContent,merged}`, `kramerius.defaultLoggingProperties`; static `configuration.properties` fragments |
 | `database/` | CNPG `Cluster`/`Secret`; deployable PG `Deployment`/`Service`/`PVC`/`Secret` | `kramerius.database.*`, `kramerius.configurationProperties.databaseSection` |
-| `gateway/` | OpenResty gateway replicas and peer-sync `Service`, Redis `Deployment`/`Service`, optional policy PostgreSQL cluster, policy-service `Deployment`/`Service`, error/nginx/Lua `ConfigMap`s; optional legacy management client | `gateway.replicas`, `gateway.policyStore.*`, rendezvous affinity and GCRA peer sync; `kramerius.gateway.*` helpers |
+| `gateway/` | OpenResty gateway replicas and peer-sync `Service`, Redis `Deployment`/`Service`, optional policy PostgreSQL cluster, policy-service `Deployment`/`Service`, error/nginx/Lua `ConfigMap`s; optional legacy management client | `gateway.replicas`, `gateway.policyStore.*`, rendezvous backend affinity and GCRA peer sync; `kramerius.gateway.*` helpers |
 | `index-solr/` | — | `kramerius.solrConfigurationPropertyMap`, `kramerius.configurationProperties.solrSection`; `values.part.yaml` (URLs + `clientConfig` timeouts → `solr.apache.client.*`) |
 | `keycloak/` | `ConfigMap` (`keycloak.json`) | `kramerius.keycloakAdapterJson`, `kramerius.keycloakConfigurationPropertyMap`, `kramerius.configurationProperties.keycloakSection` |
 | `kramerius-curator/` | `StatefulSet`, `Service`, `ServiceAccount`, `ConfigMap`, logging `ConfigMap` | `kramerius.curator.*` |
 | `kramerius-public/` | `StatefulSet`, `Service`, probes, optional HPA and PDB | `krameriusPublic.autoscaling.*`, `kramerius.public.*` |
 | `lock-server/` | `StatefulSet`, headless `Service` (`clusterIP: None`), `ServiceAccount` | `kramerius.lockServer.*`, `kramerius.configurationProperties.lockServerSection` |
-| `networking/` | Up to 5 `Ingress` objects (api, admin, process-manager, gateway-manager, hyperdx); optional **Gateway API** `Gateway` + `HTTPRoute`s when `networking.mode: gatewayApi`; optional data-store and MCP ingress restrictions | `networkPolicies.enabled`, `kramerius.networking.ingressEnabled`, `kramerius.networking.gatewayApiEnabled`, `kramerius.networking.validateEdgeHosts`; `values.part.yaml` |
+| `networking/` | Up to 7 `Ingress` objects (api, process-manager, admin, hyperdx, gateway-manager, slack, mcp), each only when its feature is on; or a **Gateway API** `Gateway` + `HTTPRoute`s when `networking.mode: gatewayApi` | `kramerius.networking.ingressEnabled`, `kramerius.networking.gatewayApiEnabled`, `kramerius.networking.validateEdgeHosts`; `values.part.yaml` |
+| `network-policies/` | `NetworkPolicy` per data store (ClickHouse, gateway Redis, MongoDB) and MCP service, when `networkPolicies.enabled` | `kramerius.networkPolicies.enabled`; `README.md` |
 | `observability/` | When enabled: gateway Vector sidecar, ClickHouse `StatefulSet`/`Service`/`PVC`, maintenance hook, MongoDB, HyperDX, optional OTEL Collector, per-pod GeoIP init, deploy-marker `Job`, optional backup and detection CronJobs; optional blackbox Vector poller and mcp-clickhouse | `observability.enabled`, `.detection.enabled`, `.blackbox.enabled`, `.clickhouse.backup.enabled`, `.mcp.enabled`; `kramerius.observability.*`, `kramerius.perAppJavaagent*`, `kramerius.otelJvmOpts` |
 | `process-manager/` | `StatefulSet`, `Service`, `ServiceAccount`, `ConfigMap`, logging `ConfigMap` | `kramerius.processManager*` |
 | `storage-akubra/` | `PersistentVolumeClaim` when Akubra enabled | `kramerius.akubra.enabled`, `kramerius.akubraConfigurationPropertyMap`, `kramerius.configurationProperties.akubraSection` |
@@ -197,9 +199,10 @@ Gateway pods use HTTP health probes and download GeoIP data into their own `empt
 startup; the former shared GeoIP PVC and updater CronJob are gone. With
 `gateway.policyStore.enabled`, the policy service writes Postgres changes as a Redis
 snapshot which gateway replicas poll. Auto-ban decisions use the restricted writer role
-and are independently enabled through `gateway.autoBan.enabled`. Multiple replicas use
-rendezvous client affinity and bounded GCRA peer synchronization; this limits remapping
-on scale events but peer sync retains a small interval-sized enforcement window.
+and are independently enabled through `gateway.autoBan.enabled`. The gateway pins each
+client to one Kramerius pod by rendezvous hashing, so scaling Kramerius remaps only the
+clients of added or removed pods. Multiple gateway replicas share limits through bounded
+GCRA peer synchronization, which leaves a small interval-sized enforcement window.
 
 ---
 

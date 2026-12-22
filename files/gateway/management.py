@@ -1,6 +1,7 @@
 """
 Gateway management — Bottle (vendored) + Redis.
-Slack / JSON API: protected by MANAGEMENT_API_SECRET.
+The web UI has no auth of its own (see below); Slack requests are verified
+with SLACK_SIGNING_SECRET.
 """
 
 from __future__ import annotations

@@ -110,15 +110,15 @@ or for HA during rolling upgrades.
 | `adminClient.image.repository` | `registry.example.com/k7-admin` | Container image repository |
 | `adminClient.image.tag` | `latest` | Image tag |
 | `adminClient.image.pullPolicy` | `Always` | Image pull policy |
-| `adminClient.image.pullSecret` | `<secret>` | Optional image pull secret name for the admin-client image |
+| `adminClient.image.pullSecret` | `""` | Optional image pull secret name for the admin-client image |
 | `adminClient.resources.requests.cpu` | `10m` | CPU request |
 | `adminClient.resources.requests.memory` | `32Mi` | Memory request |
 | `adminClient.resources.limits.cpu` | `50m` | CPU limit |
 | `adminClient.resources.limits.memory` | `64Mi` | Memory limit |
-| `adminClient.config.userClientBaseUrl` | `digitalniknihovna.cz/mzk` | Public user-facing client URL shown/used by the SPA |
+| `adminClient.config.userClientBaseUrl` | `""` | Public user-facing client URL shown/used by the SPA, e.g. `digitalniknihovna.cz/mzk` |
 | `adminClient.config.keycloakLoginType` | `all` | Login flow mode consumed by SPA keycloak config |
 | `adminClient.config.devMode` | `false` | Enables SPA development behavior toggles |
-| `adminClient.config.homeDashboard` | list of dashboard entries | Default dashboard composition (card `type`/`subtype`, optional `hidden`) |
+| `adminClient.config.homeDashboard` | `[]` | Dashboard composition (card `type`/`subtype`, optional `hidden`) |
 | `adminClient.config.altoeditor` | `[]` | ALTO editor instances (list of objects with `name` and `domain`) |
 | `adminClient.config.extraGlobals` | `{}` | Arbitrary key-value pairs injected into `APP_GLOBAL` (values are serialized as JSON) |
 
@@ -154,5 +154,5 @@ tight; a single worker is sufficient.
 - Rolling updates are safe because there is no local state. Old and new
   replicas can coexist briefly.
 - Changes to `adminClient.config.*` or admin networking inputs
-  (`ingress.*` / `gatewayApi.*`) update generated `globals.js` and trigger
+  (`networking.*`) update generated `globals.js` and trigger
   an admin-client rollout via checksum annotation.

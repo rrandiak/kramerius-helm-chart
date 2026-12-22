@@ -1,12 +1,12 @@
 # Local development stack (`dev/`)
 
-Runs standalone gateway management UI (Bottle + Redis) without admin client.
+Runs the legacy gateway management UI (Bottle + Redis) standalone, without the rest of the chart.
 
 ---
 
 ## Quick start
 
-From the **chart root** (`helm/kramerius/`):
+From the **repository root** (where `Chart.yaml` is):
 
 ```sh
 make run    # build images and start in background

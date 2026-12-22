@@ -4,7 +4,7 @@ Cross-cutting telemetry layer for logs, events, and analytics. Covers log
 collection, aggregation, storage, and dashboarding for all runtime components
 in the Kramerius stack.
 
-**ELK (Elasticsearch / Kibana / in-chart Filebeat) has been removed from this chart.** Gateway and other workloads expose logs on **stdout**; **ClickStack** means the operational pipeline (typically **Vector → ClickHouse → HyperDX**, or your cluster equivalent) that ingests those logs. OTEL JVM traces can be routed through an in-cluster OTEL Collector (for tail sampling) or directly to ClickHouse.
+**ELK (Elasticsearch / Kibana / in-chart Filebeat) has been removed from this chart.** **ClickStack** here means **Vector → ClickHouse → HyperDX**. Gateway access logs go to a file in the gateway pod that its Vector sidecar ships to ClickHouse; other pods log to stdout, which this chart does not collect. OTEL JVM telemetry always goes to the in-cluster OTEL Collector (`:4317`), which writes it to ClickHouse.
 
 ## Position in the Stack
 
@@ -906,13 +906,17 @@ requires restarting the CronJob's pods so the next run reads the new value.
 
 | Detector | Source | Fires on |
 |---|---|---|
-| `latency-regression` | `v_endpoint_latency_5m` | p99 above the average same hour-of-week slot from the prior three weeks for each sustained bucket. |
-| `span-fanout` | `v_span_call_rate` and `nginx_access_logs` | Exact calls per route request up by the configured percentage over the same 24 hours one week earlier. |
+| `latency-regression` | `nginx_access_logs` (five-minute buckets) | p99 above the average same hour-of-week slot from the prior three weeks for each sustained bucket. |
+| `span-fanout` | `otel_metrics_sum` (spanmetrics call counts) | Exact calls per route request up by the configured percentage over the same 24 hours one week earlier. |
 | `new-exception` | `v_logs_errors` | An exception type seen in the current hour and absent from the configured lookback. |
 | `upstream-skew` | `v_upstream_balance` | A pod takes too large a fraction of requests, or gateway p95 exceeds upstream p95 by the queue threshold. |
 | `header-cohort` | `nginx_access_logs` | One header fingerprint has many IPs and ASNs, few cookies, and a narrow endpoint set. |
 | `forged-ua` | `nginx_access_logs` | A Chrome/Chromium/Edge 90+ claim has no `Sec-CH-UA` or `Sec-Fetch-Site` headers. |
 | `fake-crawler` | `nginx_access_logs`, `crawler_verifications` | A declared Googlebot or Bingbot address has reverse DNS that does not verify. DNS errors remain unknown and do not fire. |
+| `error-budget-burn` | `nginx_access_logs` | An endpoint's 5xx ratio burns the error budget faster than both the 1 h and 6 h thresholds. |
+| `clickhouse-growth` | `system.disks`, `system.parts` | Disk free space below `minFreePct`, or a table above `maxTableGiB`. |
+| `stalled-process` | Process Manager PostgreSQL (`pcp_process`, `pcp_profile`) through the `process_manager` named collection | A process running or planned longer than its budget. |
+| `blackbox` | `blackbox_measurements` | Sustained bad status or latency from the outside-in probes. |
 
 Every detector must bound each telemetry table it reads by time; optional-source
 detectors are included only when their collector pipeline is enabled. The current
@@ -1046,9 +1050,11 @@ step is idempotent, so the same Job serves install and upgrade. In order:
 
 | Step | Notes |
 |---|---|
-| `init.sql` — `nginx_access_logs` (with `ADD COLUMN IF NOT EXISTS` for upgrades), column comments, `schema_notes`, `mcp_reader` role, gateway views | |
-| `mcp` user and password | When MCP is enabled |
+| `init.sql` — `nginx_access_logs` (with `ADD COLUMN IF NOT EXISTS` for upgrades), column comments, `schema_notes`, gateway views | |
+| `mcp-access.sql` — `mcp_reader` role, settings profile and quota; then the `mcp` user and password | When MCP is enabled; a separate step so a failure cannot cost the schema |
+| `detector-access.sql` — `detector_reader` role; then the `detector` user | When detection is enabled |
 | Trace, log and spanmetrics views | Waits up to `tableWaitSeconds` for the collector's tables |
+| Blackbox views | Waits for `blackbox_measurements` |
 | Per-signal retention (`MODIFY TTL`) | Only for tables whose current TTL differs, since it rewrites every part |
 
 A failing step is logged as `FAILED: …` and the remaining steps still run; the Job then

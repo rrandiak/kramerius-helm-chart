@@ -1,46 +1,90 @@
 # Gateway
 
-## Multiple replicas and GCRA peer sync
+The gateway is the single entry point for Kramerius API traffic on `networking.api.host`.
+It runs **OpenResty** (nginx + LuaJIT) and handles routing, bans, rate limits, download
+quotas, optional response caching and the access log.
 
-Client affinity uses rendezvous (highest-random-weight) hashing, so adding or
-removing a gateway replica remaps only the clients assigned to that replica.
-It is controlled by `gateway.sessionAffinity.enabled`.
+Per request, `ratelimiter.on_access` (access phase) checks the allowlist, then bans, then
+matches a profile and a rule and charges the GCRA rate limit. The download quota is
+charged in the header filter from `Content-Length`. `sticky_balancer` then picks the
+kramerius-public (or curator) pod.
 
-Gateway replicas can be increased above one. Each pod keeps request-rate and download GCRA state in
-its own shared dictionaries; workers send allowed charges to peer pods every `syncIntervalSeconds`.
-The peers Service is headless and exposes only the internal sync port. Header fingerprints, profile
-matching and allowlist decisions are evaluated locally from the Redis snapshot; only charges are
-replicated. A single replica discovers no peers and sends no sync requests.
+**Access control is runtime policy, not Helm values.** Profiles, rules, peak hours,
+bans and the allowlist live in Redis (or, with the policy store, in PostgreSQL) and
+change without a redeploy. The removed `rateLimits` / `downloadLimits` /
+`rateLimitWhitelist` values fail the render.
 
-| Value | Default | Description |
-|---|---:|---|
-| `gateway.replicas` | `1` | Gateway pod count. Multiple pods require the gateway pod not to use an RWO volume. |
-| `gateway.peerSync.syncIntervalSeconds` | `2` | Charge push interval. |
-| `gateway.peerSync.peerRefreshSeconds` | `5` | Headless Service DNS refresh interval. |
-| `gateway.peerSync.maxBatchKeys` | `5000` | Maximum keys in each sync request. |
-| `gateway.peerSync.maxPendingKeys` | `20000` | Per-peer pending key cap; oldest charges are dropped beyond it. |
-| `gateway.nodeFailureTolerationSeconds` | `30` | Delay before replacement after an unreachable node. |
-| `gateway.podDisruptionBudget.minAvailable` | `1` | Minimum available pods during voluntary disruption; applies only above one replica. |
+## Where policy comes from
 
-The public `/_gw/healthz` on port 80 remains the kubelet probe. Port 8081 has a separate sync
-server and health endpoint and is not published by the public Service. Sync has bounded but
-non-zero error: clients spread across replicas can exceed a limit by up to one sync interval;
-unsent worker charges can be lost on exit; retry after a lost response may double-charge; and
-merging after an idle period can be marginally stricter.
+| | Legacy (default in 1.4.0) | Policy store (`gateway.policyStore.enabled`) |
+|---|---|---|
+| Source of truth | Redis `gw:state` | PostgreSQL `gateway` database |
+| Edited with | `gateway-management-client` web UI and its Slack command | `gwctl`, Slack via `gateway-policy-service`, auto-ban |
+| Gateway reads | `gw:version` → `gw:state` | `gw:snapshot:version` → `gw:snapshot` |
+| Bans | IP/CIDR, always 403 | IP/CIDR or header fingerprint; operator or automatic; ban or throttle |
+| Allowlist | none | CIDRs and fingerprints that skip bans and limits |
+| Audit | `gw:removed_bans` | `audit` table, soft-revoked bans |
 
-Ingress-nginx source-IP affinity defaults to enabled with `$remote_addr`. The controller must see
-real client IPs; verify its Service uses `externalTrafficPolicy: Local` or equivalent proxy protocol
-handling and compare client addresses at the controller with gateway access logs. Gateway API has no
-standard source-IP hash policy; configure an implementation-specific policy if needed. Peer sync
-preserves rate-limit correctness without affinity, subject to the sync interval bound above.
+The gateway polls every `gateway.pollIntervalSeconds` (default 5) and re-reads the
+policy only when the version changes. It never connects to PostgreSQL. If Redis or the
+publisher is down it keeps enforcing the policy it last loaded; before the first load it
+lets traffic through.
 
-The gateway is the single entry point for all Kramerius HTTP traffic. It runs **OpenResty** (nginx + LuaJIT) and is responsible for request routing, access control enforcement (rate limits, download quotas), client identity resolution, and ban management.
+The management client is **legacy**: it stays in 1.4.0 as the rollback path for the
+policy store and is planned for removal in 2.0.0. `gateway.managementClient.enabled` and
+`gateway.policyStore.enabled` cannot both be true.
 
-The gateway defaults to one replica. Rate and download counters live in per-process Lua shared dicts (in-memory), with allowed GCRA charges synced between replicas when scaled out. **Redis** provides persistence for runtime configuration — limit rules, peak hours, and ban records — written there by the management client and picked up by the gateway automatically.
+## Access control model
 
-**Nothing about access control rules is configured through Helm values.** Rules (endpoint groups, user definitions, limits, peak hours, bans) are created and managed exclusively at runtime via the management client and API.
+Both sources describe the same model:
 
-The **management client** is a Bottle app (module `management.py`) deployed alongside the gateway. It provides a browser dashboard and an optional **Slack slash command** handler at `POST /slack/commands`. Dependencies are installed on container startup (`pip install redis`). Runtime configuration is persisted to Redis.
+- **Profiles** are an ordered list; the first one that matches names the client. A
+  profile matches on any combination of `ip` (one IP or CIDR), `username`, `headers`
+  (exact values) and, with the policy store only, `hdr_fp` (header fingerprint); every
+  attribute set must match. A profile with none set matches nothing.
+- **Rules** carry endpoint templates, a request limit (`rl_window`, `rl_peak`, `rl_off`)
+  and a download quota (`dl_window`, `dl_peak`, `dl_off`). A rule that references
+  profiles applies to them; a rule with no profile references is **global**.
+- **Matching:** the gateway looks for the first rule of the client's profile whose
+  endpoints match the path, then falls back to the first matching global rule. Rules are
+  tried in their configured order; an empty endpoint list matches every path. If no rule
+  matches, the request is not limited.
+- **Identity:** the counter key is the profile name, or the client IP when no profile
+  matched, combined with the matched endpoint template. Everyone in one profile shares
+  one bucket.
+- **Peak hours** (`peak.from`–`peak.to`, gateway local hour) choose `*_peak` over `*_off`.
+- **Burst:** `gateway.rateLimiting.rlBurst` / `dlBurst` (default `0.5`) let a client use
+  that fraction of a window at once before the sustained rate applies.
+
+Endpoint templates match the whole path; `{name}` matches exactly one segment:
+
+| Template | Matches | Does not match |
+|---|---|---|
+| `/search/api/client/v7.0/search` | that path only | `/search/api/client/v7.0/search/x` |
+| `/search/iiif/{pid}/info.json` | `/search/iiif/uuid:1/info.json` | `/search/iiif/a/b/info.json` |
+
+`files/gateway/endpoints.txt` lists the templates the management UI offers.
+
+## Bans
+
+Bans are checked after the allowlist and before profile matching. Expiry is applied by
+the gateway on every poll, so a ban ends at most one poll interval after its
+`expires_at`, whether or not the client or publisher runs. A ban whose `expires_at`
+cannot be parsed stays in force and logs a warning.
+
+- **Legacy:** IP/CIDR bans with `target`, `reason`, `banned_at` and `expires_at`
+  (absent = permanent), answered with 403. The management client moves expired bans to
+  `gw:removed_bans` on its next save.
+- **Policy store:** rows in the `bans` table, targeting a CIDR or a 32-hex header
+  fingerprint, with `source` (`operator` or `auto`) and `kind` (`ban` or `throttle`).
+  - Operator bans return 403 and win over automatic decisions for the same target.
+  - Automatic `ban`: 429 with the normal 429 body, a temporary-restriction notice and
+    `Retry-After` set to the remaining lifetime; logged as `actor=autoban`.
+  - Automatic `throttle` (fingerprints): its own GCRA bucket (`gateway.autoBan.throttle`)
+    on top of the normal rules; logged as `actor=autoban-throttle`.
+
+`gateway.bans.defaultTtl` (default `24h`) is the lifetime of a Slack ban given without
+one, in both modes.
 
 ## PostgreSQL policy store
 
@@ -54,10 +98,7 @@ policy service becomes unready.
 
 Enable it with `gateway.policyStore.enabled: true`. This setting creates the
 `gateway` database role and replaces the management client at runtime. The two
-flags cannot both be enabled. For an explicit rollback during this release,
-set `gateway.policyStore.enabled: false` and restore the old
-`gateway.managementClient.enabled` value. The old `gw:state` key remains
-untouched.
+flags cannot both be enabled.
 
 | Value | Default | Purpose |
 |---|---:|---|
@@ -80,8 +121,12 @@ docker run --rm -e GWCTL_DATABASE_URL='postgresql://gateway:<password>@host.dock
   registry.example.com/kramerius-gateway-policy:1.4.0 export
 ```
 
-`gwctl apply -f policy.yaml`, `gwctl ban add ...`, `gwctl ban list`,
-`gwctl profile move ...`, and `gwctl publish --force` use the same connection.
+`gwctl apply -f policy.yaml`, `gwctl ban add|list|history|revoke`,
+`gwctl allow add|list|remove`, `gwctl profile move ...`, and `gwctl publish --force`
+use the same connection. See [`files/gateway/policy/README.md`](../../files/gateway/policy/README.md).
+
+### Migrating from `gw:state`
+
 The one-time migration from `gw:state` is explicit and never runs during an
 upgrade. Keep `gateway.policyStore.enabled: false` until it is done: enabling
 it first would publish an empty policy that the gateway then enforces.
@@ -121,73 +166,88 @@ Set `gateway.slack.enabled: true`, configure its signing secret (directly or
 through `gateway.slack.existingSecret`), and set `networking.slack.host` plus
 `networking.slack.tlsSecretName`. The chart exposes only the exact
 `POST /slack/commands` path on that host. Optional team and user allow-lists
-are `gateway.slack.allowedTeams` and `gateway.slack.allowedUsers`. Slack ban
+are `gateway.slack.allowedTeams` and `gateway.slack.allowedUsers`. Commands are
+`ban <CIDR> [duration] <reason>`, `unban <CIDR>` and `status`. Slack ban
 records are audited with `actor = slack:<team>/<user>` and use
 `gateway.bans.defaultTtl` when no duration is supplied.
 
-### Access logs (ClickStack)
+## Legacy management client
 
-With `observability.enabled=true`, the gateway writes JSON access lines to a shared in-memory file and its Vector sidecar sends them to ClickHouse. With observability disabled, nginx writes JSON access logs to stdout for an external collector. This chart does **not** deploy Elasticsearch, Kibana, or Filebeat.
+A Bottle app (`files/gateway/management.py`) behind the `gateway-management-client`
+Service on `gateway.managementClient.port` (default 8080), exposed on
+`networking.gatewayManager.host`. It is off by default.
 
-## Position in the Stack
+- **Web UI** at `/`: peak hours, profiles (with order), rules and bans. Form posts go to
+  `/ui/...`. The app has **no authentication of its own**: protect the host with
+  ingress annotations (an OIDC proxy or an IP allowlist).
+- **Slack** at `POST /slack/commands`, verified with
+  `gateway.managementClient.slack.signingSecret` and optionally restricted by
+  `allowedTeams` / `allowedUsers`. Commands: `ban <ip> [duration] <reason>` (`30m`,
+  `24h`, `7d`, `permanent`; default `gateway.bans.defaultTtl`), `unban <ip>`, `bans`,
+  `limits`, `peak`, `help`.
+- `gateway.managementApi.secret` is still injected as `MANAGEMENT_API_SECRET` but
+  nothing reads it; there is no JSON API.
+- `gateway.managementClient.persistence.*` is not used; all state is in Redis.
 
-```mermaid
-flowchart TD
-  ING[Ingress / Gateway API] --> GW[OpenResty Gateway Pod
-replicas from gateway.replicas]
-  NGX[ConfigMap: gateway-openresty-nginx] --> GW
-  LUA[ConfigMap: gateway-openresty-lua] --> GW
-  ERR[ConfigMap: gateway-openresty-errors] --> GW
-  RDS[Redis: gateway-redis
-limit rules, peak hours, bans] --> GW
-  GW -->|default route| PUB[kramerius-public]
-  GW -->|curatorPathPrefix| CUR[kramerius-curator]
+Python dependencies are installed when the container starts (`pip install redis`); the
+app, its templates and the vendored `bottle.py` come from ConfigMaps.
 
-  MC[Management Client Pod
-dashboard + Slack] --> GW
-```
+## Multiple replicas and GCRA peer sync
 
-## Kubernetes Resources
+Gateway replicas can be increased above one. Each pod keeps request-rate and download GCRA state in
+its own shared dictionaries; workers send allowed charges to peer pods every `syncIntervalSeconds`.
+The peers Service is headless and exposes only the internal sync port. Header fingerprints, profile
+matching and allowlist decisions are evaluated locally from the loaded policy; only charges are
+replicated. A single replica discovers no peers and sends no sync requests.
 
-| Resource | Name | Notes |
-|---|---|---|
-| Deployment | `gateway-openresty` | `gateway.replicas` (default 1) |
-| Service | `gateway-openresty` | ClusterIP, port 80 |
-| ConfigMap | `gateway-openresty-nginx` | Full `nginx.conf` including shared dict declarations |
-| ConfigMap | `gateway-openresty-lua` | All Lua scripts: routing, identity resolution, rule evaluation, ban logic |
-| ConfigMap | `gateway-openresty-errors` | 429 response body template and line-delimited titles for random 429 responses |
-| ConfigMap | `gateway-redis-config` | Redis `redis.conf` (RDB snapshots, optional `requirepass`) |
-| PersistentVolumeClaim | `gateway-redis-data` | Redis RDB snapshot storage |
-| Service | `gateway-redis` | ClusterIP port 6379 |
-| Deployment | `gateway-redis` | Single replica Redis instance |
-| Deployment | `gateway-management-client` | Single replica; Python web app and CLI for managing rules, limits, peak hours, bans |
-| Service | `gateway-management-client` | ClusterIP; web UI accessible within the cluster |
-| ConfigMap | `gateway-management-client-app` | `management.py`, `requirements.txt`, `endpoints.txt`, `dashboard.html`, `bottle.py`, `water.css` (mounted as `/app`) |
+| Value | Default | Description |
+|---|---:|---|
+| `gateway.replicas` | `1` | Gateway pod count. |
+| `gateway.peerSync.syncIntervalSeconds` | `2` | Charge push interval. |
+| `gateway.peerSync.peerRefreshSeconds` | `5` | Headless Service DNS refresh interval. |
+| `gateway.peerSync.maxBatchKeys` | `5000` | Maximum keys in each sync request. |
+| `gateway.peerSync.maxPendingKeys` | `20000` | Per-peer pending key cap; oldest charges are dropped beyond it. |
+| `gateway.podDisruptionBudget.minAvailable` | `1` | Minimum available pods during voluntary disruption; applies only above one replica. |
 
-## PVCs / Volumes
+Port 8081 has a separate sync server and health endpoint and is not published by the
+public Service. Sync has bounded but non-zero error: clients spread across replicas can
+exceed a limit by up to one sync interval; unsent worker charges can be lost on exit;
+retry after a lost response may double-charge; and merging after an idle period can be
+marginally stricter.
 
-| Mount path in pod | Volume | Access mode | Purpose |
-|---|---|---|---|
-| `/data` | `gateway-redis-data` PVC | ReadWriteOnce | Redis RDB snapshot |
+The ingress controller's source-IP affinity (`networking.api.clientAffinity`, see
+[`../networking/README.md`](../networking/README.md#client-affinity)) keeps a client on
+one gateway pod, which narrows that error. Peer sync keeps limits correct without it,
+within the sync interval.
 
-Redis is the persistent store for all runtime gateway configuration. The gateway polls `gw:version` (a cheap INCR counter) every `pollIntervalSeconds` seconds and only fetches the full `gw:state` JSON blob when the version changes — no restart required. Rate and download counters are kept in Lua shared dicts (in-memory), reset on pod restart, and synchronized as GCRA charges between replicas within the configured interval. The user lookup cache remains pod-local.
+## Routing
 
-## Configuration
-
-### Routing
-
-The gateway handles two kinds of routing:
-
-**Public/curator routing (default server block)** — requests on the API host are matched by path prefix. Paths starting with `gateway.curatorPathPrefix` go to **kramerius-curator**; all other requests go to **kramerius-public**. Rate limiting and download quotas apply here.
+**Backend selection.** Paths starting with `gateway.curatorPathPrefix` go to
+**kramerius-curator**; all other requests go to **kramerius-public**. Rate limits and
+download quotas apply to both.
 
 ```yaml
 gateway:
   curatorPathPrefix: "/search/api/admin/"
 ```
 
-**kramerius-agents** — with `agents.enabled`, the MCP endpoint and the agent documents (`/mcp`, `/llms.txt`, `/agents/`, `/openapi.json` and the two `openapi.json`/`swagger.json` paths agents guess under `/search/api/client/v7.0/`) go to the `kramerius-agents` Service instead, through the same rate limits and access logs. See [`../agents/README.md`](../agents/README.md).
+**Pod selection.** `sticky_balancer` resolves the backend's headless Service every
+`gateway.sessionAffinity.refreshIntervalSeconds` and picks a pod by rendezvous
+(highest-random-weight) hashing on the client IP. One client keeps reaching the same
+Kramerius pod; adding or removing a pod only moves the clients of that pod. A failed
+connection is retried on the next-ranked pod. Controlled by
+`gateway.sessionAffinity.enabled`.
 
-**Virtual host routing** — process-manager, gateway-management-client, and hyperdx each receive traffic forwarded by the Ingress/Gateway API controller based on `Host` header. Authentication for these backends is configured via ingress controller annotations in the respective `ingress.*` or `gatewayApi.*` values — the gateway itself applies only rate limiting on the main API host.
+**kramerius-agents** — with `agents.enabled`, the MCP endpoint and the agent documents (`/mcp`, `/llms.txt`, `/agents/`, `/openapi.json` and the two `openapi.json`/`swagger.json` paths agents guess under `/search/api/client/v7.0/`) are served by the gateway pod or sent to the `kramerius-agents` Service, through the same rate limits and access logs. See [`../agents/README.md`](../agents/README.md).
+
+Process-manager, admin-client, the management client and HyperDX have their own hosts
+and do not pass through the gateway; see [`../networking/README.md`](../networking/README.md).
+
+## Configuration
+
+### Access logs (ClickStack)
+
+With `observability.enabled=true`, the gateway writes JSON access lines to a file in a per-pod `emptyDir` and its Vector sidecar sends them to ClickHouse. With observability disabled, nginx writes JSON access logs to stdout for an external collector.
 
 ### Terms of Service Link
 
@@ -283,136 +343,19 @@ Notes:
 - Cache key includes `method + host + full request URI` (including query string).
 - `lua_shared_dict` is best for small hot responses; `proxy_cache` is better for
   larger/static responses.
-- Cache entries are pod-local (single-replica by design for this gateway).
-
-### Access Control Rules (managed via client)
-
-Access control rules are **not part of the Helm deployment**. They are created and updated through the management client and stored in Redis. The gateway reads the current rule set from Redis on each poll tick.
-
-A rule combines:
-- **Name** — identifier used in management API calls and logs
-- **Endpoint patterns** — 0 to N URL patterns; `*` matches exactly one path segment; empty means the rule applies to all endpoints
-- **Users** — 0 to N named client definitions; empty means the rule applies to all clients
-- **Rate limit** — optional; max requests per time window, with optional peak/off-peak values
-- **Download limit** — optional; max bytes per time window, with optional peak/off-peak values
-
-#### Rule Evaluation Order
-
-For each request, the gateway resolves which rule and user entry apply:
-
-1. **Endpoint matching** — endpoint patterns are evaluated from most specific to least specific:
-   - Exact paths (no wildcards) first
-   - Then by descending segment count
-   - First matching pattern wins. A rule with no endpoints is a catch-all and matches any request.
-2. **User matching within the matched rule** — evaluated in priority order:
-   1. If a bearer token is present and `userResolution` is enabled: match by `username`
-   2. Match by `headers` (all specified headers must be present with the given values)
-   3. Match by `ip` (CIDR or exact IP)
-   - The first user entry that fully matches the request is used as the counter key for this rule.
-   - If no user entry matches, the rule's limits apply globally (counter key is the rule name).
-
-### Endpoint Wildcarding
-
-`*` in an endpoint pattern matches exactly one path segment (the text between two `/` separators):
-
-| Pattern | Matches | Does not match |
-|---|---|---|
-| `/*` | `/anything` | `/a/b` |
-| `/iiif/*/full/*` | `/iiif/pid123/full/max` | `/iiif/pid123/other/full/max` |
-| `/search/api/*/v7.0/*` | `/search/api/client/v7.0/search` | `/search/api/client/v7.0/a/b` |
-
-### User Definitions
-
-Each rule carries a list of named client definitions. A request is matched against each entry — if it matches, that entry's `name` is used as the per-client counter key for this rule. An empty user list means the rule applies to all clients.
-
-Each user entry has a name and at least one identifying attribute:
-
-| Attribute | Description |
-|---|---|
-| `ip` | IP address or CIDR the request must originate from. Resolved from `X-Forwarded-For` against `trustedProxyCidrs`. |
-| `headers` | Map of header name → expected value. All specified headers must be present with the given values. |
-| `username` | Resolved username from the bearer token. Requires `userResolution.enabled: true`. The lookup is a blocking HTTP call to Kramerius per uncached token (worst case `dnsTimeoutMs × dnsRetrans` plus `socketTimeoutMs`), so the gateway makes it only while at least one profile has a `username`; saving such a profile with `userResolution` off shows a warning in the management UI. |
-
-Multiple attributes on one entry are combined with AND — the request must match all specified attributes.
+- Cache entries are pod-local; each gateway replica fills its own cache.
 
 ### User Resolution
 
-When a user entry uses `username`, the gateway inspects `Authorization: Bearer <token>` and calls Kramerius at the fixed endpoint `http://kramerius-public:8080/search/api/client/v7.0/user`. The `uid` field from the JSON response is used as the username. Resolved usernames are cached in-memory (Lua shared dict) for `cacheTtlSeconds` (default 5 minutes) and are not persisted across restarts.
+When a profile uses `username`, the gateway inspects `Authorization: Bearer <token>` and calls Kramerius at the fixed endpoint `http://kramerius-public:8080/search/api/client/v7.0/user`. The `uid` field from the JSON response is used as the username. Resolved usernames are cached in-memory (Lua shared dict) for `cacheTtlSeconds` (default 5 minutes) and are not persisted across restarts.
+
+The lookup is a blocking HTTP call to Kramerius per uncached token (worst case `dnsTimeoutMs × dnsRetrans` plus `socketTimeoutMs`), so the gateway makes it only while at least one profile has a `username`.
 
 ```yaml
 gateway:
   userResolution:
     enabled: false
     cacheTtlSeconds: 300     # 0 = no caching; cache resets on pod restart
-```
-
-### Management API
-
-A single management API handles all runtime configuration: rule definitions (endpoint groups, user definitions, rate limits, download limits, peak hours) and ban management. All operations are protected by a shared secret.
-
-```yaml
-gateway:
-  managementApi:
-    secret: ""    # shared secret required for all management API calls
-```
-
-Management API operations:
-- **Rules**: create/update/delete rules with endpoint groups, user definitions, and limits
-- **Peak hours**: set the global peak hours window
-- **Bans**: list active bans; ban an IP or CIDR with a reason and a duration (`30m`, `24h`, `7d` or `permanent`; default `gateway.bans.defaultTtl`, 24h); unban by IP or CIDR
-
-Ban entries stored in Redis are objects with `target`, `reason`, `banned_at` and `expires_at` (ISO 8601 UTC; absent = permanent, which is what every ban created before expiry existed keeps). The gateway rejects all requests from banned IPs before rule evaluation, and applies expiry itself each time it polls Redis — a ban ends at most `pollIntervalSeconds` after its `expires_at`, whether or not the management client is running. The client moves expired bans to the "previously banned" list (`removed_by: expiry`) on its next save. An `expires_at` the gateway cannot parse keeps the ban in force and logs a warning.
-
-### Management Client
-
-The management client is a Bottle service (`Service` **gateway-management-client**, port `gateway.managementClient.port`, default 8080).
-
-**Dashboard (session cookie after `/gateway/auth`)** — `GET /gateway`: edit peak windows, rules, users, and bans.
-
-**Slack**: create a slash command (e.g. `/kramerius`) with Request URL `https://<host>/slack/commands` (reachable from Slack). Set `gateway.managementClient.slack.signingSecret` to the Slack app’s signing secret. Users can run `ban 1.2.3.4 spamming` (default duration), `ban 1.2.3.4 7d spamming`, `ban 1.2.3.4 permanent spamming`, `unban 1.2.3.4`, `bans`, `limits`, `peak`, `help` in the slash command text.
-
-```yaml
-gateway:
-  managementClient:
-    enabled: true
-    port: 8080
-    slack:
-      signingSecret: ""        # Slack app signing secret for /slack/commands
-    image:
-      repository: python
-      tag: "3.12-slim"
-      pullPolicy: IfNotPresent
-    resources:
-      requests:
-        cpu: 50m
-        memory: 128Mi
-      limits:
-        cpu: 200m
-        memory: 256Mi
-```
-
-### Redis Storage
-
-Redis provides persistent storage for all runtime management state. It deploys unconditionally alongside the gateway. Connection details are baked into `ratelimit_config.lua` by Helm at render time — no runtime discovery.
-
-```yaml
-gateway:
-  pollIntervalSeconds: 5    # how often the gateway checks gw:version for config changes
-  redis:
-    password: ""            # optional; leave empty for no auth
-    image:
-      repository: redis
-      tag: "7-alpine"
-    storage:
-      storageClass: ""
-      size: 1Gi
-    resources:
-      requests:
-        cpu: 50m
-        memory: 64Mi
-      limits:
-        cpu: 200m
-        memory: 128Mi
 ```
 
 ### Error Pages
@@ -556,43 +499,58 @@ Readers who come through Kramerius CDK all connect from the CDK server, so witho
 - **IPv6 readers** are counted per address, but CIDR matching in bans and profile IPs (`ip_in_cidrs`) covers IPv4 only, so an IPv6 reader matches no CIDR ban or IP profile.
 - **Logs.** Every access-log row has `rl_client`: the address used for rate limiting. It is empty for rows that skip rate limiting (internal sub-requests, config not loaded yet). In ClickHouse, CDK readers are rows where `rl_client != remote_addr`.
 
-Upgrading an existing installation: the `clickhouse-init` Job does not run again on `helm upgrade`, so add the column by hand **before** rolling out the new gateway config:
+On upgrade, the `clickhouse-maintenance` hook adds the `rl_client` column to existing tables (`ADD COLUMN IF NOT EXISTS`); no manual step is needed.
 
-```sql
-ALTER TABLE default.nginx_access_logs ADD COLUMN IF NOT EXISTS rl_client String DEFAULT '';
-```
+## Kubernetes Resources
+
+| Resource | Name | Rendered when / notes |
+|---|---|---|
+| Deployment | `gateway-openresty` | always; `gateway.replicas` (default 1), OpenResty + Vector sidecar with observability |
+| Service | `gateway-openresty` | ClusterIP, port 80 |
+| Service | `gateway-openresty-peers` | headless, port 8081 (peer sync) |
+| PodDisruptionBudget | `gateway-openresty` | `gateway.replicas > 1` |
+| ConfigMap | `gateway-openresty-nginx` | `nginx.conf` including shared dict declarations |
+| ConfigMap | `gateway-openresty-lua` | Lua modules and the rendered `ratelimit_config.lua` / cache config |
+| ConfigMap | `gateway-openresty-errors` | 429 body template and line-delimited titles |
+| Deployment, Service | `gateway-redis` | always; ClusterIP port 6379 |
+| ConfigMap | `gateway-redis-config` | `redis.conf` (RDB + AOF, optional `requirepass`) and `start.sh` |
+| PersistentVolumeClaim | `gateway-redis-data` | Redis data, ReadWriteOnce |
+| Deployment, Service | `gateway-management-client` | `gateway.managementClient.enabled` (legacy) |
+| ConfigMaps | `gateway-management-client-app`, `gateway-management-client-vendor` | same; `management.py`, `dashboard.html`, `dashboard.css`, `water.css`, `endpoints.txt`, and `bottle.py` |
+| Deployment, Service | `gateway-policy-service` | `gateway.policyStore.enabled`; port 8080 |
+| CNPG Cluster | `gateway-db` | `policyStore.enabled` or `policyStore.database.provision` (see [database](../database/README.md)) |
+| CronJob, ConfigMap | `autoban` | `gateway.autoBan.enabled` (templates under `templates/observability/`) |
+| Secret | restricted `gateway_autoban` credential | `gateway.autoBan.enabled` without `existingSecret` |
+
+Redis keeps everything the legacy client and the publisher write. It runs RDB snapshots
+plus AOF (`appendfsync everysec`), so at most about a second of changes is lost on an
+unclean stop. Rate and download counters are not in Redis: they live in Lua shared
+dicts, reset on pod restart, and are synced between replicas. The username cache is
+pod-local.
 
 ## Resource Requests / Limits
 
-### OpenResty
+| Container | CPU request / limit | Memory request / limit | Values |
+|---|---|---|---|
+| OpenResty | `100m` / `1000m` | `128Mi` / `512Mi` | `gateway.resources` |
+| Redis | `50m` / `200m` | `64Mi` / `128Mi` | `gateway.redis.resources` |
+| Management client | `50m` / `200m` | `128Mi` / `256Mi` | `gateway.managementClient.resources` |
 
-| | Request | Limit |
-|---|---|---|
-| CPU | `100m` | `1000m` |
-| Memory | `128Mi` | `512Mi` |
-
-Memory is dominated by Lua shared dict allocations (`rateLimit` 32 MB + `downloadQuota` 64 MB + misc 1 MB ≈ 97 MB). The 512 Mi limit provides comfortable headroom. OpenResty is an nginx event-loop process — steady-state CPU is low; the 1 CPU burst limit covers traffic spikes and Lua evaluation.
-
-### Management Client
-
-| | Request | Limit |
-|---|---|---|
-| CPU | `50m` | `200m` |
-| Memory | `64Mi` | `128Mi` |
+OpenResty memory is dominated by the Lua shared dicts (`gateway.luaSharedDict`:
+`rateLimit` 32 MB + `downloadQuota` 64 MB + `rateMisc` 1 MB ≈ 97 MB, plus the cache dicts
+when `caching` uses `lua_shared_dict`).
 
 ## Dependencies
 
 | Component | How |
 |---|---|
-| **kramerius-public** | Upstream HTTP proxy for all non-admin requests on the API host |
-| **kramerius-curator** | Upstream HTTP proxy for paths matching `curatorPathPrefix` |
-| **process-manager** | Upstream for process-manager host (rate limiting not applied) |
-| **gateway-management-client** | Upstream for gateway-manager host (rate limiting not applied) |
-| **hyperdx** | Upstream for hyperdx host (requires `observability.enabled`) |
-| **kube-dns** | Dynamic upstream hostname resolution in nginx |
-| **Ingress / Gateway API** | Sends traffic to this Service; forwards `X-Forwarded-For` |
-| **Redis** (`gateway-redis`) | Persistent storage for limit configuration and bans |
-| **Kramerius Public** (optional) | Called per request (with in-memory caching) for bearer token → username resolution when `userResolution.enabled` |
+| **kramerius-public** | Upstream for every API path outside `curatorPathPrefix`; pods found through its headless Service |
+| **kramerius-curator** | Upstream for paths matching `curatorPathPrefix` |
+| **kramerius-agents** | Upstream for `/mcp` when `agents.enabled` |
+| **gateway-redis** | Policy (`gw:state` or `gw:snapshot`) |
+| **Ingress / Gateway API** | Sends traffic to the `gateway-openresty` Service; forwards `X-Forwarded-For` |
+| **kube-dns** | Backend pod and peer discovery, username-lookup host |
+| **ClickHouse** | Access logs through the Vector sidecar, when `observability.enabled` |
 
 ## Notes
 
@@ -600,23 +558,18 @@ Memory is dominated by Lua shared dict allocations (`rateLimit` 32 MB + `downloa
 
 The Deployment probes `GET /_gw/healthz`, which returns a fixed response immediately without
 consulting Redis or an upstream. It bypasses access-phase Lua and access logging, and is not
-restricted by `gateway.trustedProxyCidrs`.
-Liveness allows 60 seconds of consecutive failures before restarting the container.
+restricted by `gateway.trustedProxyCidrs`. Readiness runs every 2 s; liveness every 10 s,
+restarting the container after 60 seconds of consecutive failures.
 
 | Value | Default | Meaning |
 |---|---:|---|
 | `gateway.nodeFailureTolerationSeconds` | `30` | Delay before Kubernetes evicts a gateway pod on an unreachable or not-ready node for replacement |
 
 - The gateway does **not** perform TLS — TLS is terminated at the Ingress or Gateway API controller.
-- The pod restarts on `helm upgrade` when gateway values, the files under `files/gateway/` it mounts (`nginx.conf`, Lua, error pages, `endpoints.txt`) or the Vector pipeline change.
-- Rollouts use RollingUpdate with `maxSurge: 1, maxUnavailable: 0`, HTTP readiness and liveness probes on `/_gw/healthz`, a 5 s `preStop` delay, and graceful nginx shutdown (`QUIT`), so in-flight requests finish.
+- The pod restarts on `helm upgrade` when gateway values, the files under `files/gateway/` it mounts (`nginx.conf`, Lua, error pages) or the Vector pipeline change.
+- Rollouts use RollingUpdate with `maxSurge: 1, maxUnavailable: 0`, the probes above, a 5 s `preStop` delay, and graceful nginx shutdown (`QUIT`), so in-flight requests finish.
 - With observability enabled, a gateway init container downloads the DB-IP GeoIP and ASN MMDBs into a per-pod `emptyDir`. Downloads are attempted at each pod start; failure does not block the gateway and GeoIP fields remain empty. If a database is absent, Vector starts with a rendered fallback pipeline that omits its table lookups. DB-IP publishes monthly. The former `vector-data` PVC is deleted on upgrade; it held only these MMDBs, which are downloaded again. Vector checkpoints are per-pod and its sink buffer is in memory.
-- `gateway.nodeFailureTolerationSeconds` controls how long a pod remains bound to an unreachable or not-ready node before Kubernetes evicts it for replacement (default `30`).
 - Vector is restarted inside its container when it exits, so a Vector failure never makes the gateway pod NotReady. Look for `vector exited with code` in the `vector` container log; the container restart count stays 0.
 - Charts up to 1.3.3 kept a disk buffer on the shared PVC; two overlapping pods corrupted it (Vector panics with `skipping more than 2^64 events`). On those versions restart the gateway by scaling to 0 and back to 1, never with `kubectl rollout restart`. Recovery: scale to 0, delete `buffer/` on the PVC, scale to 1. After upgrading to 1.3.4 the leftover `buffer/` and `nginx_access/` directories became unused; the 1.4.0 upgrade removes that PVC after re-downloading its only remaining data, the GeoIP MMDBs.
-- Rate and download counters reset on pod restart (in-memory Lua shared dicts). Limit configurations and bans survive restarts via Redis AOF persistence (`appendfsync everysec`: at most about a second of changes lost on an unclean stop).
-- All access control rules are managed via the management client and API — never through `helm upgrade`. Adding, changing, or removing a rule does not require a redeployment.
 - The `curatorPathPrefix` must match the path prefix known to the Kramerius Curator application. Changing it requires redeployment of both gateway and curator.
 - `keepaliveRequests: 10000` caps memory growth in long-lived Lua contexts on busy connections.
-- Username resolution uses the fixed internal URL `http://kramerius-public:8080/search/api/client/v7.0/user`; the `uid` field from the JSON response is the resolved username.
-- Authentication for process-manager, gateway-management-client, and hyperdx is handled at the Ingress/Gateway API layer via annotations — not inside the gateway itself.

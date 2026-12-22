@@ -192,8 +192,8 @@ gateway:
     throttle:
       maxRequests: 30
       windowSeconds: 60
-  # Rate-limit rules, download quotas and bans are runtime state in Redis
-  # (gw:state), managed through the gateway management client — not values.
+  # Profiles, rules, peak hours, bans and the allowlist are runtime policy in Redis
+  # (legacy gw:state, or gw:snapshot published from PostgreSQL with policyStore) — not values.
   # The former rateLimits / downloadLimits / rateLimitWhitelist keys were never
   # read by anything; setting them now fails the render instead of silently
   # doing nothing.

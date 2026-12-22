@@ -1,5 +1,5 @@
 cdk:
-  enabled: true
+  enabled: false
   # Optional: defaults to enabled when unset. Uncomment to force false while CDK extras stay on.
   # server:
   #   mode: true

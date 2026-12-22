@@ -1,127 +1,89 @@
 # Networking
 
-North-south exposure for Kramerius workloads. This feature renders either:
+North-south exposure for Kramerius workloads. Everything is configured under
+`networking.*`. Depending on `networking.mode`, the chart renders either:
 
-- Kubernetes Ingress resources (`ingress.enabled: true`), or
-- Gateway API resources (`gatewayApi.enabled: true`)
+- `ingress` (the default): one Kubernetes Ingress per host, with `networking.className`;
+- `gatewayApi`: one Gateway (`networking.gatewayClassName`) with an HTTPS listener per
+  host, and one HTTPRoute per backend.
 
-Both modes are mutually exclusive.
+`networking.enabled: false` renders neither; bring your own edge.
 
-## Traffic flow
+## Hosts
 
-| Service | Host key | Auth |
-|---------|----------|------|
-| kramerius-public | `ingress.api.host` | none |
-| kramerius-curator | `ingress.api.host` (path prefix) | none |
-| admin-client | `ingress.admin.host` | configurable via annotations |
-| process-manager | `ingress.processManager.host` | configurable via annotations |
-| gateway-management-client | `ingress.gatewayManager.host` | configurable via annotations |
-| hyperdx | `ingress.hyperdx.host` | configurable via annotations |
-| mcp-clickhouse | `networking.mcp.host` (empty = ClusterIP only, the default) | bearer token only; add an OIDC proxy via annotations |
+| Host | Values | Backend | Rendered when |
+|------|--------|---------|---------------|
+| API | `networking.api` | `gateway-openresty` (all paths) | always |
+| Process manager | `networking.processManager` | `process-manager` | always |
+| Admin | `networking.admin` | `admin-client` | `adminClient.enabled` |
+| HyperDX | `networking.hyperdx` | HyperDX | `observability.enabled` |
+| Gateway manager | `networking.gatewayManager` | `gateway-management-client` (legacy) | `gateway.managementClient.enabled` |
+| Slack | `networking.slack` | `gateway-policy-service`, `/slack/commands` only | `gateway.slack.enabled` |
+| MCP | `networking.mcp` | `mcp-clickhouse` | `observability.mcp` is on and `networking.mcp.host` is set |
 
-Authentication (OIDC proxy, IP allowlist, etc.) is configured by adding the appropriate annotations directly in each backend's `annotations` map. There are no special chart-level auth flags.
+Each host takes `host`, `tlsSecretName` and `annotations`. The render fails when a
+rendered host is missing its `host` or `tlsSecretName`.
 
-## Values shape
+kramerius-public, kramerius-curator (`gateway.curatorPathPrefix`) and the kramerius-agents
+MCP endpoint (`/mcp`) have no host of their own: they are reached through the API host,
+so every request to them passes the gateway's rate limits and access log. The admin
+client and the process manager bypass the gateway.
 
-### Ingress mode
+`mcp-clickhouse` is ClusterIP-only unless `networking.mcp.host` is set. Once exposed, its
+bearer token (`observability.mcp.authToken`) is its only protection.
+
+## Authentication
+
+There are no chart-level auth flags. To require authentication on a host (an OIDC
+proxy, an IP allowlist), add the controller's annotations to that host's `annotations`
+map, for example `nginx.ingress.kubernetes.io/auth-url` and `auth-signin` for
+ingress-nginx.
+
+## Client affinity
+
+With ingress-nginx, `networking.api.clientAffinity` (enabled by default) adds
+`nginx.ingress.kubernetes.io/upstream-hash-by` (`hashBy`, default `$remote_addr`) to the
+API Ingress, so one client keeps reaching the same gateway replica. That keeps its rate
+limit counters on one pod between peer syncs. The controller must see real client
+addresses (`externalTrafficPolicy: Local` or PROXY protocol); otherwise all clients hash
+as the load balancer's address. Check the address in the gateway access logs.
+
+Gateway API has no standard source-IP hashing; configure your implementation's
+equivalent if it has one.
+
+This is separate from the gateway's own rendezvous hashing, which picks the
+kramerius-public pod for a client.
+
+## Example
 
 ```yaml
-ingress:
+networking:
   enabled: true
-  className: nginx
-
+  mode: ingress            # or gatewayApi
+  className: nginx         # ingress mode
+  gatewayClassName: ""     # gatewayApi mode, e.g. cilium, istio, envoy-gateway
   api:
-    host: "k7.example.com"
+    host: k7.example.com
+    tlsSecretName: kramerius-gateway-tls
+    clientAffinity:
+      enabled: true
+      hashBy: "$remote_addr"
     annotations:
       cert-manager.io/cluster-issuer: letsencrypt
       nginx.ingress.kubernetes.io/real-ip-header: X-Forwarded-For
-    tls:
-      secretName: kramerius-gateway-tls
-
-  # Admin SPA — points directly to admin-client.
-  admin:
-    host: "admin.k7.example.com"
-    annotations:
-      cert-manager.io/cluster-issuer: letsencrypt
-      nginx.ingress.kubernetes.io/real-ip-header: X-Forwarded-For
-    tls:
-      secretName: kramerius-admin-tls
-
   processManager:
-    host: "process-manager.k7.example.com"
-    annotations:
-      cert-manager.io/cluster-issuer: letsencrypt
-      nginx.ingress.kubernetes.io/real-ip-header: X-Forwarded-For
-    tls:
-      secretName: kramerius-process-manager-tls
-
-  gatewayManager:
-    host: ""
-    annotations:
-      cert-manager.io/cluster-issuer: letsencrypt
-      nginx.ingress.kubernetes.io/real-ip-header: X-Forwarded-For
-    tls:
-      secretName: gateway-manager-tls
-
+    host: process-manager.k7.example.com
+    tlsSecretName: kramerius-process-manager-tls
+  admin:
+    host: admin.k7.example.com
+    tlsSecretName: kramerius-admin-tls
   hyperdx:
-    host: "hyperdx.k7.example.com"
-    annotations:
-      cert-manager.io/cluster-issuer: letsencrypt
-      nginx.ingress.kubernetes.io/real-ip-header: X-Forwarded-For
-    tls:
-      secretName: hyperdx-tls
+    host: hyperdx.k7.example.com
+    tlsSecretName: hyperdx-tls
 ```
 
-### Gateway API mode
-
-For ingress-nginx, `networking.api.clientAffinity.enabled` enables source-IP hashing
-on the gateway Ingress. The controller must receive the real client address (for example through
-`externalTrafficPolicy: Local` or PROXY protocol); otherwise clients may all hash as one node/LB
-address. Verify the address at the controller and in gateway access logs. Gateway API has no
-standard source-IP hashing policy; configure the implementation-specific equivalent where available.
-
-```yaml
-gatewayApi:
-  enabled: false
-  gatewayClassName: ""   # e.g. "cilium", "istio", "envoy-gateway"
-  annotations: {}
-
-  api:
-    host: "k7.example.com"
-    annotations: {}
-    tls:
-      secretName: kramerius-gateway-tls
-
-  admin:
-    host: "admin.k7.example.com"
-    annotations: {}
-    tls:
-      secretName: kramerius-admin-tls
-
-  processManager:
-    host: "process-manager.k7.example.com"
-    annotations: {}
-    tls:
-      secretName: kramerius-process-manager-tls
-
-  gatewayManager:
-    host: ""
-    annotations: {}
-    tls:
-      secretName: gateway-manager-tls
-
-  hyperdx:
-    host: "hyperdx.k7.example.com"
-    annotations: {}
-    tls:
-      secretName: hyperdx-tls
-```
-
-## Notes
-
-- TLS uses `secretName` in both modes. For Gateway API the chart converts this to the `certificateRefs` format expected by the spec.
-- `admin` points directly to the `admin-client` service (not through the gateway).
-- To require authentication on any backend, add the appropriate ingress controller annotations (e.g. `nginx.ingress.kubernetes.io/auth-url` / `nginx.ingress.kubernetes.io/auth-signin` for nginx with an external OIDC proxy) directly in that backend's `annotations` map.
+In `gatewayApi` mode, host annotations go on the HTTPRoutes, and `tlsSecretName` becomes
+the listener's `certificateRefs`. Routes only attach from the release namespace.
 
 ## CDK cross-site users database
 

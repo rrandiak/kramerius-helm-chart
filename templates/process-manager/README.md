@@ -17,7 +17,7 @@ than one pod simultaneously will cause split-brain on the job queue.
 flowchart TD
   CP[Curator / Public] -->|HTTP task submit, status poll| PM[Process Manager
 StatefulSet, 1 replica
-:8080/process]
+:8080 /process-manager/api/]
   PM -->|HTTP callback registration| WA[Worker group A]
   PM -->|HTTP callback registration| WB[Worker group B]
   WA --> DB[process DB role
@@ -32,18 +32,18 @@ PostgreSQL job persistence]
 | StatefulSet | `process-manager` | 1 replica; must not be scaled out |
 | Service (ClusterIP) | `process-manager` | Port 80 → 8080 |
 | ConfigMap | `process-manager-config` | Optional `server.xml` override only |
+| ConfigMap | `process-manager-logging` | Tomcat `logging.properties` |
 | ServiceAccount | `process-manager` | Used by the pod for RBAC if required |
 
 ## PVCs / Volumes
 
 | Mount path in pod | Volume source | Access mode | Purpose |
 |---|---|---|---|
-| `/usr/local/tomcat/logs` | `tomcat-logs` PVC (volumeClaimTemplates) | ReadWriteOnce | Tomcat access and catalina logs per pod |
-| `/root/.kramerius4/javaagents/` | `javaagents` PVC (from `storages.javaagents`) | ReadOnlyMany | Shared JAR files for zero-to-many javaagents |
+| `/usr/local/tomcat/logs` | Tomcat logs (`processManager.tomcatLogs`) | ReadWriteOnce per pod by default | Tomcat access and catalina logs |
+| javaagent paths | `javaagents-dir` (`storages.javaagents`) | ReadOnly | Shared JAR files for zero-to-many javaagents |
 
-The `tomcat-logs` PVC is created per-pod via `volumeClaimTemplates` so each replica (even if
-only one is in use) gets its own log volume. The `javaagents` volume is optional and mounted
-when the component defines `javaagents` entries or OTEL injection is enabled.
+The `javaagents` volume is optional and mounted when the component defines `javaagents`
+entries or OTEL injection is enabled.
 
 ## Configuration
 
@@ -80,37 +80,39 @@ processManager:
 
 ### Liveness and Readiness Probes
 
-Both probes default to empty (image defaults apply). Override them to set custom HTTP paths,
-initial delay, or thresholds.
+Both probes default to empty, and an empty probe is omitted from the pod: Process Manager
+has no probes unless you set them. Each takes a standard Kubernetes probe object.
 
 ```yaml
 processManager:
-  livenessProbe:
-    httpGet:
-      path: /process/api/health
-      port: 8080
-    initialDelaySeconds: 60
-    periodSeconds: 20
   readinessProbe:
-    httpGet:
-      path: /process/api/health
+    tcpSocket:
       port: 8080
     initialDelaySeconds: 30
     periodSeconds: 10
 ```
 
-### Tomcat Logs PVC
+### Tomcat Logs
+
+Same `type` options as the other components: `pvc` (default, a per-pod ReadWriteOnce
+`volumeClaimTemplate`), `nfs` (inline NFS volume, no PV or PVC) or `existingClaim` (an
+existing PVC; the pod writes to a subdirectory named after itself).
 
 ```yaml
 processManager:
   tomcatLogs:
-    type: pvc            # always pvc for process-manager
-    storageClass: nfs    # StorageClass that provisions the PVC
-    size: 5Gi
-    existingClaim: ""    # set to reuse an existing PVC instead of creating one
-    nfsServer: ""        # used when StorageClass is 'nfs' with a manual PV
-    nfsPath: ""
+    type: pvc            # pvc | nfs | existingClaim
+    storageClass: nfs    # pvc only
+    size: 5Gi            # pvc only
+    existingClaim: ""    # existingClaim only
+    nfsServer: ""        # nfs only; empty uses storages.defaultNfsServer
+    nfsPath: ""          # nfs only
 ```
+
+### JVM options
+
+The chart sets `JAVA_OPTS` from `catalinaOptsMemory` (default `-Xms512M -Xmx2G`) +
+javaagent flags + OTel flags + `catalinaOptsExtra`. `env.JAVA_OPTS` is **ignored**.
 
 ## Resource Requests / Limits
 
@@ -119,7 +121,7 @@ processManager:
 | CPU | 100m | 500m |
 | Memory | 640Mi | 3Gi |
 
-Memory limit must accommodate the JVM heap defined by `JAVA_OPTS` (`-Xmx2G` default) plus
+Memory limit must accommodate the JVM heap defined by `catalinaOptsMemory` (`-Xmx2G` default) plus
 off-heap overhead. Reduce `-Xmx` if you lower the memory limit.
 
 ```yaml
@@ -139,9 +141,7 @@ processManager:
 |---|---|---|
 | `database` | JDBC/PostgreSQL | Job queue persistence; JDBC URL and Secret come from `databases.process` |
 | `workers` | HTTP | Process Manager dispatches jobs and receives callbacks |
-| `commons-tomcat` | config | Generates `CATALINA_OPTS`, optional javaagent wiring, logging config |
-| `lock-server` | HTTP | Optional distributed lock coordination |
-| Ingress (optional) | HTTPS | Exposes `/process` path for external tooling or admin access |
+| Ingress / Gateway API | HTTPS | `networking.processManager.host`, all paths; bypasses the gateway |
 
 ## Notes
 
@@ -152,11 +152,13 @@ processManager:
   database credentials from the `database` feature for role `process`.
 - **No process-manager configuration.properties.** Unlike public/curator/workers, Process Manager
   does not consume `configuration.properties` from this chart.
+- **API URL.** Public, curator and workers reach it at
+  `http://process-manager.<NAMESPACE>.svc.cluster.local:80/process-manager/api/`.
 - **Worker callback URL pattern.** Workers register themselves using stable pod DNS:
   `http://<POD_NAME>.worker-<NAME>.<NAMESPACE>.svc.cluster.local:8080/worker/api/`. The headless
   Service for each worker group enables this addressing.
 - **Javaagent support.** Zero-to-many javaagents are supported via per-component
-  `javaagents` lists and the shared `javaagents` PVC. OTEL injection is controlled
+  `javaagents` lists and the shared `javaagents` storage. OTEL injection is controlled
   by `observability.otel.<component>.enabled` with `observability.otel.jarName`.
 - **No Akubra or storage mounts.** Process Manager does not directly access object storage.
   All binary I/O happens inside worker pods.

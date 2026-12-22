@@ -51,7 +51,7 @@ networking:
 
   # Gateway management client. Set host: "" to omit (requires gateway.managementClient.enabled).
   gatewayManager:
-    host: ""
+    host: "gateway-manager.k7.example.com"
     tlsSecretName: gateway-manager-tls
     annotations:
       cert-manager.io/cluster-issuer: letsencrypt

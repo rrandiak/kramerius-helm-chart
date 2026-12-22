@@ -3,8 +3,10 @@
 When `networkPolicies.enabled` is true, ingress is restricted for the chart's
 ClickHouse, gateway Redis, HyperDX MongoDB and enabled MCP services. ClickHouse
 accepts the gateway (Vector), OTEL collector, HyperDX, mcp-clickhouse and
-clickhouse-maintenance. Redis accepts the gateway
-and, when enabled, its management client. MongoDB accepts HyperDX. HyperDX UI
+clickhouse-maintenance, plus, when each is enabled, blackbox-vector,
+clickhouse-backup, the deploy-marker Job, the detection CronJob and the autoban
+CronJob. Redis accepts the gateway and, when enabled, the management client or
+the gateway policy service. MongoDB accepts HyperDX. HyperDX UI
 and mcp-clickhouse accept the configured ingress controller; kramerius-agents
 MCP also accepts the gateway.
 

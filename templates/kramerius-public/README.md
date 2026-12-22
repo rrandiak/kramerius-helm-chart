@@ -26,7 +26,7 @@ Tomcat 9 :8080]
   PUB --> DB[database cnpg/postgres]
   PUB --> SOLR[index-solr search/process]
   PUB --> LOCK[lock-server :5701]
-  PUB --> KEY[commons-keycloak]
+  PUB --> KEY[keycloak]
   PUB --> AKU[storage-akubra objectStore + datastreamStore
 RO mounts]
   PUB --> PM[process-manager]
@@ -37,9 +37,12 @@ RO mounts]
 | Resource | Name | Notes |
 |---|---|---|
 | StatefulSet | `kramerius-public` | Replicas configurable, minimum 1 enforced by Helm validation |
-| Service | `kramerius-public` | ClusterIP, port 80 → container port 8080 |
+| Service | `kramerius-public` | Headless (`clusterIP: None`), port 8080; the gateway resolves it to pick a pod |
 | ServiceAccount | `kramerius-public` | Bound to StatefulSet pods |
 | ConfigMap | `kramerius-public-config` | Generated `configuration.properties`, optional `server.xml` override |
+| ConfigMap | `kramerius-public-logging` | Tomcat `logging.properties` |
+| HorizontalPodAutoscaler | `kramerius-public` | Only with `autoscaling.enabled` |
+| PodDisruptionBudget | `kramerius-public` | With autoscaling, or `replicas > 1`; `maxUnavailable: 1` |
 
 ## PVCs / Volumes
 
@@ -47,8 +50,8 @@ RO mounts]
 |---|---|---|---|
 | `/data/akubra/objectStore` | Akubra object store PVC | ReadOnly | Stores FOXML objects |
 | `/data/akubra/datastreamStore` | Akubra datastream store PVC | ReadOnly | Stores binary datastreams |
-| `/usr/local/tomcat/logs` | Tomcat logs PVC (see below) | ReadWriteMany | Persisted Tomcat / app logs |
-| `/root/.kramerius4/javaagents/*` | javaagents shared PVC | ReadOnly | Optional Java agents, including OTEL |
+| `/usr/local/tomcat/logs` | Tomcat logs (see below) | ReadWriteOnce per pod by default | Persisted Tomcat / app logs |
+| javaagent paths | `javaagents-dir` (`storages.javaagents`) | ReadOnly | Only when `javaagents` or OTel is configured |
 | any path | `extra-<name>` (`krameriusPublic.extraMounts`) | depends on backend | NFS export or existing PVC at an arbitrary path |
 
 ### Extra mounts
@@ -90,9 +93,11 @@ The Tomcat logs volume can be provisioned in three ways, controlled by
 
 | `type` value | Behaviour |
 |---|---|
-| `pvc` | Chart creates a new PVC using `storageClass` and `size` |
-| `nfs` | Chart creates a PVC backed by an NFS `PersistentVolume` using `nfsServer` + `nfsPath` |
-| `existingClaim` | Chart binds to a pre-existing PVC named by `existingClaim` |
+| `pvc` (default) | A `volumeClaimTemplate`: each pod gets its own ReadWriteOnce PVC (`storageClass`, `size`) |
+| `nfs` | An inline NFS volume (`nfsServer`, default `storages.defaultNfsServer`, + `nfsPath`); no PV or PVC is created |
+| `existingClaim` | Mounts the existing PVC `existingClaim`; each pod writes to a subdirectory named after the pod. Needs ReadWriteMany for more than one replica |
+
+Any other `type`, or `existingClaim` without a name, fails the render.
 
 ```yaml
 krameriusPublic:
@@ -232,31 +237,30 @@ krameriusPublic:
 
 ### Probes
 
-Liveness and readiness probes accept the standard Kubernetes probe object.
-Leave empty to use the chart defaults (HTTP GET on `/search/api/client/v7.0/info`).
+Both probes take a standard Kubernetes probe object and are omitted when empty.
+The chart default is a readiness probe only; there is no liveness probe, because on
+a JVM under GC pressure it turns a slow pod into a restart loop. Add one only after
+watching the readiness signal in production. Set `readinessProbe: null` to disable
+it (not allowed with autoscaling).
 
 ```yaml
 krameriusPublic:
-  livenessProbe:
-    httpGet:
-      path: /search/api/client/v7.0/info
-      port: 8080
-    initialDelaySeconds: 90
-    periodSeconds: 30
-    failureThreshold: 3
+  livenessProbe: {}
   readinessProbe:
     httpGet:
       path: /search/api/client/v7.0/info
-      port: 8080
-    initialDelaySeconds: 60
-    periodSeconds: 15
+      port: tomcat
+    initialDelaySeconds: 30
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 6
 ```
 
 ### Environment variable summary
 
 | Variable | Source | Purpose |
 |---|---|---|
-| `CATALINA_OPTS` | values/helpers | JVM heap, per-app javaagent flags, and optional OTEL flags |
+| `CATALINA_OPTS` | values/helpers | JVM heap, per-app javaagent flags, and optional OTEL flags; `catalinaOptsOverride` replaces it entirely |
 | `TOMCAT_PASSWORD` | values | Tomcat Manager web UI password |
 | `PROCESS_MANAGER_URL` | chart (auto) | HTTP URL of the process-manager service |
 | `HAZELCAST_SERVER_ADDRESSES` | chart (auto) | `hazelcast.<namespace>.svc.cluster.local:5701` |
@@ -307,13 +311,12 @@ not raise the request automatically.
 - Akubra mounts are always `ReadOnly` for the public instance. The chart will
   not render a writable Akubra mount regardless of the storage feature
   configuration.
-- Scaling beyond one replica requires a `ReadWriteMany`-capable storage class
-  for the Tomcat logs volume (NFS or a compatible CSI driver). The default
-  `storageClass: nfs` reflects this requirement.
+- With the default `tomcatLogs.type: pvc` every replica gets its own log PVC, so
+  scaling out needs no ReadWriteMany storage. Only `existingClaim` shares one PVC.
 - Pod anti-affinity is configurable via `krameriusPublic.affinity.type`
   (`hard`/`soft`) and defaults to `hard` in `values.yaml`.
 - `keycloak.json` is mounted from the `kramerius-keycloak` ConfigMap produced
-  by the `commons-keycloak` feature. Ensure that feature is enabled and
+  by the `keycloak` feature. Ensure that feature is enabled and
   configured before deploying the public instance.
 - The IIIF image server workload (image-server / Cantaloupe) is a separate
   deployment. Kramerius Public delegates IIIF Image API tile serving to it;

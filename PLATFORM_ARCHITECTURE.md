@@ -9,7 +9,7 @@ Runtime components of the Kramerius 7 platform, their roles, communication paths
 | Component | Required | Role |
 |---|---|---|
 | **Networking** | Yes | Kubernetes Ingress or Gateway API (mutually exclusive); external exposure for Gateway, Admin Client, and Process Manager |
-| **Gateway** | Yes | OpenResty HTTP entry point; one or more replicas route traffic and enforce rate policies, quotas and bans. Rendezvous source-IP affinity and bounded GCRA peer sync support scale-out. Runtime policy is read from a Redis snapshot. |
+| **Gateway** | Yes | OpenResty HTTP entry point; one or more replicas route traffic and enforce rate policies, quotas and bans. Rendezvous hashing pins each client to one Kramerius pod; bounded GCRA peer sync shares limits between gateway replicas. Runtime policy is read from Redis: `gw:state` written by the legacy management client (default), or `gw:snapshot` published from the PostgreSQL policy store (`gateway.policyStore.enabled`). |
 | **Gateway Policy Service** | Optional | Publishes compiled policy snapshots from PostgreSQL to Redis, exposes `gwctl` operations and optional Slack policy commands; gateway pods do not connect to PostgreSQL |
 | **Gateway Policy DB** | Optional | PostgreSQL policy, rules, profiles, bans and audit history for the policy service |
 | **Admin Client** | Optional | Stateless nginx SPA for library administrators; all backend calls originate from the browser, no server-side logic |
@@ -45,7 +45,7 @@ flowchart TD
 
     subgraph cluster["Kubernetes Cluster"]
         Net["Networking<br/>Ingress / Gateway API"]
-        Edge["Gateway replicas<br/>OpenResty · Redis snapshot · GCRA peer sync"]
+        Edge["Gateway replicas<br/>OpenResty · Redis policy · GCRA peer sync"]
         Policy["Policy service<br/>publisher · gwctl"]
         PolicyDB[("Gateway policy<br/>PostgreSQL")]
 
@@ -77,10 +77,10 @@ flowchart TD
     Net -->|HTTP| Edge
     Net -->|HTTP| AC
     Net -->|HTTP| PM
-    Net -->|HTTP| Agents
 
     Edge -->|HTTP| Public
     Edge -->|HTTP| Curator
+    Edge -->|"HTTP · /mcp"| Agents
     PolicyDB --> Policy
     Policy -->|compiled snapshot| Edge
 
@@ -184,7 +184,7 @@ flowchart TD
     Workers -->|"PVC · Akubra · Import · Media"| Store
     PM -.->|"PVC · JA optional"| Store
 
-    Edge -.->|stdout| Obs
+    Edge -.->|"access log · Vector"| Obs
     Public -.->|"OTLP · optional"| Obs
     Curator -.->|"OTLP · optional"| Obs
     PM -.->|"OTLP · optional"| Obs
@@ -257,7 +257,7 @@ flowchart TD
     Workers -.->|"PVC · optional"| Store
     PM -.->|"PVC · optional"| Store
 
-    Edge -.->|stdout| Obs
+    Edge -.->|"access log · Vector"| Obs
     Public -.->|"OTLP · optional"| Obs
     Curator -.->|"OTLP · optional"| Obs
     PM -.->|"OTLP · optional"| Obs
@@ -274,11 +274,11 @@ flowchart TD
 
 ### 4.1 Edge
 
-The Gateway is the single HTTP entry point for the cluster. OpenResty (nginx + LuaJIT) routes requests based on the curator path prefix: requests matching the prefix go to the Kramerius Curator backend; all other requests go to Kramerius Public. Rate limits, download quotas, and ban rules are persisted in Redis.
+The Gateway is the single HTTP entry point for the cluster. OpenResty (nginx + LuaJIT) routes requests based on the curator path prefix: requests matching the prefix go to the Kramerius Curator backend; all other requests go to Kramerius Public, and `/mcp` to kramerius-agents when enabled. Within a backend, rendezvous hashing on the client IP keeps each client on one pod. Profiles, rules, bans and the allowlist are runtime policy read from Redis.
 
-The management client is a separate Deployment alongside the Gateway. Its HTTP server exposes an API for configuring rate limits and bans at runtime. Optionally it connects to Slack, enabling operators to ban/unban clients, inspect active bans, and query current limits directly from a Slack workspace without accessing the HTTP API directly.
+Policy has two possible sources. By default the **legacy management client**, a separate Deployment with a web UI and an optional Slack command, writes `gw:state`; it is off by default, kept as the rollback path, and planned for removal in 2.0.0. With `gateway.policyStore.enabled`, policy lives in PostgreSQL, is edited with `gwctl`, Slack and auto-ban, and `gateway-policy-service` publishes it as `gw:snapshot`. The two cannot run together.
 
-Authentication for internal services (process-manager, gateway-management-client, hyperdx) is handled at the Ingress/Gateway API layer via annotations — add auth-url/auth-signin or equivalent annotations directly in each backend's `annotations` map.
+Authentication for internal services (process-manager, the management client, hyperdx, mcp-clickhouse) is handled at the Ingress/Gateway API layer via annotations — add auth-url/auth-signin or equivalent annotations directly in each backend's `annotations` map.
 
 ```mermaid
 %%{init: {"flowchart": {"rankSpacing": 80, "nodeSpacing": 60}}}%%
@@ -289,8 +289,9 @@ flowchart TD
         Net["Networking<br/>Ingress / Gateway API"]
 
         subgraph edge_layer["Edge"]
-            GW["Gateway<br/>OpenResty + management client"]
-            Redis[("Redis<br/>rules · bans")]
+            GW["Gateway<br/>OpenResty"]
+            Redis[("Redis<br/>gw:state or gw:snapshot")]
+            Pol["Management client (legacy)<br/>or policy service"]
         end
 
         Public["Kramerius Public"]
@@ -302,16 +303,17 @@ flowchart TD
 
     Browser --> Net
     Net -->|HTTP| GW
-    GW <-->|TCP| Redis
+    GW -->|"poll"| Redis
+    Pol -->|"write policy"| Redis
     GW -->|"HTTP · public path"| Public
     GW -->|"HTTP · curator prefix"| Curator
-    GW -.->|"stdout · JSON access log"| Obs
-    GW -.->|"Slack API · optional"| Slack
+    GW -.->|"JSON access log · Vector sidecar"| Obs
+    Slack -.->|"slash command · optional"| Pol
 ```
 
 ### 4.2 Database
 
-Each database role is an independent PostgreSQL instance (CNPG cluster or deployable PG subchart). Roles do not share a server or cluster. Values key mapping: Kramerius DB → `databases.kramerius`, Users DB → `databases.users`, Process Manager DB → `databases.process`, Cache DB → `databases.cache`.
+Each database role is an independent PostgreSQL instance (CNPG cluster or deployable PG subchart). Roles do not share a server or cluster. Values key mapping: Kramerius DB → `databases.kramerius`, Users DB → `databases.users`, Process Manager DB → `databases.process`, Cache DB → `databases.cache`, gateway policy DB → `databases.gateway` (only with the policy store).
 
 #### Standard
 
@@ -542,7 +544,7 @@ Rules that govern which optional components must be present when other component
 ### Observability
 
 - The observability stack (Vector + OTEL Collector + ClickHouse + HyperDX) collects two data streams:
-  - **Gateway JSON access logs** via stdout → Vector → ClickHouse (always active when observability is deployed).
+  - **Gateway JSON access logs** via a file in the gateway pod → Vector sidecar → ClickHouse (always active when observability is deployed).
   - **OTEL traces** from Tomcat components (Public, Curator, Process Manager, Workers) that have the OTEL javaagent enabled; spans are sent via OTLP to the **OTEL Collector**, which applies tail sampling before forwarding to ClickHouse.
 - The OTEL Collector tail sampling policy: **always keep** traces that contain at least one error span; **sample a configurable percentage** of fully successful traces. This ensures complete visibility into failures without storing every successful request.
 - When OTEL tracing is enabled for any component, **Javaagents Storage** must be provisioned and the OTEL JAR must be present in it.
@@ -558,7 +560,7 @@ Rules that govern which optional components must be present when other component
 ### Gateway
 
 - Gateway requires **Kramerius Public** and **Kramerius Curator** as upstream targets. Both services must exist before the gateway can proxy requests.
-- Gateway's **Redis PVC** (`gateway-redis-data`) is always created by the chart. Runtime configuration (rules, peak hours, bans) is stored in Redis and managed via the management client after deployment.
+- Gateway's **Redis PVC** (`gateway-redis-data`) is always created by the chart. Runtime policy (profiles, rules, peak hours, bans) is stored in Redis and managed after deployment through the legacy management client or, with the policy store, `gwctl` and Slack.
 
 ### Database
 

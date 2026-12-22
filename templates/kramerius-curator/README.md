@@ -12,8 +12,8 @@ Starting from this chart version, the curator workload supports **multiple
 replicas** (previously it was limited to one). Concurrent write safety is
 ensured by the Hazelcast lock server: before mutating any digital object,
 the curator acquires a distributed named lock and releases it on completion.
-Pod anti-affinity rules prevent curator replicas from co-locating on the
-same Kubernetes node.
+Pod anti-affinity (`hard` by default) keeps curator replicas on different
+Kubernetes nodes.
 
 ## Position in the Stack
 
@@ -28,7 +28,7 @@ Tomcat 9 :8080]
   CUR --> DB[database cnpg/postgres]
   CUR --> SOLR[index-solr search/process]
   CUR --> LOCK[lock-server :5701]
-  CUR --> KEY[commons-keycloak]
+  CUR --> KEY[keycloak]
   CUR --> AKU[storage-akubra objectStore + datastreamStore
 RW mounts]
   CUR --> IMP[storage-import importDir RO]
@@ -40,9 +40,10 @@ RW mounts]
 | Resource | Name | Notes |
 |---|---|---|
 | StatefulSet | `kramerius-curator` | Replicas configurable, minimum 1 enforced by Helm validation |
-| Service | `kramerius-curator` | ClusterIP, port 80 → container port 8080 |
+| Service | `kramerius-curator` | Headless (`clusterIP: None`), port 8080; the gateway resolves it to pick a pod |
 | ServiceAccount | `kramerius-curator` | Bound to StatefulSet pods |
 | ConfigMap | `kramerius-curator-config` | Generated `configuration.properties`, optional `server.xml` override |
+| ConfigMap | `kramerius-curator-logging` | Tomcat `logging.properties` |
 
 ## PVCs / Volumes
 
@@ -51,8 +52,8 @@ RW mounts]
 | `/data/akubra/objectStore` | Akubra object store PVC | ReadWriteMany | Read and write FOXML objects |
 | `/data/akubra/datastreamStore` | Akubra datastream store PVC | ReadWriteMany | Read and write binary datastreams |
 | `/data/import/*` | Import store PVC(s) | ReadOnly | Inspect ingestion packages (writing handled by importer) |
-| `/usr/local/tomcat/logs` | Tomcat logs PVC (see below) | ReadWriteMany | Persisted Tomcat / application logs |
-| `/root/.kramerius4/javaagents/*` | javaagents shared PVC | ReadOnly | Optional Java agents, including OTEL |
+| `/usr/local/tomcat/logs` | Tomcat logs (see below) | ReadWriteOnce per pod by default | Persisted Tomcat / application logs |
+| javaagent paths | `javaagents-dir` (`storages.javaagents`) | ReadOnly | Only when `javaagents` or OTel is configured |
 | any path | `extra-<name>` (`krameriusCurator.extraMounts`) | depends on backend | NFS export or existing PVC at an arbitrary path |
 
 ### Extra mounts
@@ -77,9 +78,9 @@ The Tomcat logs volume behaviour mirrors the public instance. Controlled by
 
 | `type` value | Behaviour |
 |---|---|
-| `pvc` | Chart creates a new PVC using `storageClass` and `size` |
-| `nfs` | Chart creates a PVC backed by an NFS PersistentVolume using `nfsServer` + `nfsPath` |
-| `existingClaim` | Chart binds to a pre-existing PVC named by `existingClaim` |
+| `pvc` (default) | A `volumeClaimTemplate`: each pod gets its own ReadWriteOnce PVC (`storageClass`, `size`) |
+| `nfs` | An inline NFS volume (`nfsServer`, default `storages.defaultNfsServer`, + `nfsPath`); no PV or PVC is created |
+| `existingClaim` | Mounts the existing PVC `existingClaim`; each pod writes to a subdirectory named after the pod. Needs ReadWriteMany for more than one replica |
 
 ```yaml
 krameriusCurator:
@@ -102,10 +103,8 @@ krameriusCurator:
   replicas: 2   # safe for concurrent write operations
 ```
 
-When more than one replica is configured the chart automatically applies
-`podAntiAffinity` rules
-(`preferredDuringSchedulingIgnoredDuringExecution`, topology key
-`kubernetes.io/hostname`) so that replicas land on different nodes.
+Pod anti-affinity on `kubernetes.io/hostname` is always rendered and controlled by
+`krameriusCurator.affinity.type`: `hard` (default, required) or `soft` (preferred).
 
 ### Image
 
@@ -122,6 +121,8 @@ in behaviour is driven entirely by the generated `configuration.properties`
 (notably the import directory and write-enabled Akubra paths).
 
 ### JVM and Tomcat tuning
+
+`TOMCAT_PASSWORD` is required: the render fails when it is empty or `changeme`.
 
 ```yaml
 krameriusCurator:
@@ -179,28 +180,27 @@ krameriusCurator:
 
 ### Probes
 
+Same defaults and reasoning as the public instance: a readiness probe only, no
+liveness probe. Both are omitted when empty.
+
 ```yaml
 krameriusCurator:
-  livenessProbe:
-    httpGet:
-      path: /search/api/client/v7.0/info
-      port: 8080
-    initialDelaySeconds: 90
-    periodSeconds: 30
-    failureThreshold: 3
+  livenessProbe: {}
   readinessProbe:
     httpGet:
       path: /search/api/client/v7.0/info
-      port: 8080
-    initialDelaySeconds: 60
-    periodSeconds: 15
+      port: tomcat
+    initialDelaySeconds: 30
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 6
 ```
 
 ### Environment variable summary
 
 | Variable | Source | Purpose |
 |---|---|---|
-| `CATALINA_OPTS` | values/helpers | JVM heap, per-app javaagent flags, and optional OTEL flags |
+| `CATALINA_OPTS` | values/helpers | JVM heap, per-app javaagent flags, and optional OTEL flags; `catalinaOptsOverride` replaces it entirely |
 | `TOMCAT_PASSWORD` | values | Tomcat Manager web UI password |
 | `PROCESS_MANAGER_URL` | chart (auto) | HTTP URL of the process-manager service |
 | `HAZELCAST_SERVER_ADDRESSES` | chart (auto) | `hazelcast.<namespace>.svc.cluster.local:5701` |
@@ -257,12 +257,11 @@ krameriusCurator:
   The `storage-import` feature owns the write path into the import store
   (typically via an external FTP/SFTP gateway or a Kubernetes Job). The
   curator reads staged packages from this location.
-- **Anti-affinity.** When `replicas > 1`, the chart adds
-  `podAntiAffinity` rules between curator pods automatically. If the cluster
-  has fewer nodes than replicas, some pods will remain `Pending`; this is
-  intentional to enforce the availability guarantee.
+- **Anti-affinity.** With the default `affinity.type: hard`, a cluster with
+  fewer nodes than replicas leaves some pods `Pending`; this is intentional to
+  enforce the availability guarantee. Use `soft` to allow co-location.
 - `keycloak.json` is mounted from the `kramerius-keycloak` ConfigMap
-  produced by `commons-keycloak`, identical to the public instance.
+  produced by the `keycloak` feature, identical to the public instance.
 - Curator batch operations generate significant Solr write traffic. Monitor
   the processing Solr collection during large imports and consider isolating
   the processing collection from the search collection on separate Solr nodes.

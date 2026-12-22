@@ -8,7 +8,9 @@ The database feature provisions and configures the PostgreSQL databases required
 
 The global `databases.mode` sets the default for all roles. Each role can override it independently with its own `mode:` field.
 
-The target architecture defines up to four independent database roles: `kramerius` (core application data, used by Public and Curator), `process` (task queue and execution log for Process Manager), `users` (user-defined document lists), and `cache` (response cache for CDK mode). Each role has its own credentials, storage sizing, and independent lifecycle.
+The target architecture defines up to five independent database roles: `kramerius` (core application data, used by Public, Curator and the workers), `process` (task queue and execution log for Process Manager), `users` (user-defined document lists), `cache` (response cache for CDK mode), and `gateway` (the gateway policy store: profiles, rules, bans, allowlist and audit). Each role has its own credentials, storage sizing, and independent lifecycle.
+
+`cache` exists only with `cdk.enabled`. `gateway` exists only with `gateway.policyStore.enabled` or `gateway.policyStore.database.provision`; its default CNPG Cluster is `gateway-db`, used by `gateway-policy-service`, the auto-ban CronJob (as the restricted `gateway_autoban` login) and `gwctl`. Turning both switches off removes the Cluster and its data, so keep `provision: true` for as long as the policy should survive. See [`../gateway/README.md`](../gateway/README.md#postgresql-policy-store).
 
 ## Position in the Stack
 
