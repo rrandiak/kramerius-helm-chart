@@ -49,7 +49,7 @@ def matches(selector, labels):
     return True
 
 rules = {
-    "clickhouse-ingress": ("clickhouse", ["gateway-openresty", "blackbox-vector", "otel-collector", "hyperdx", "mcp-clickhouse", "clickhouse-maintenance", "detection", "autoban", "clickhouse-backup"]),
+    "clickhouse-ingress": ("clickhouse", ["gateway-openresty", "blackbox-vector", "otel-collector", "hyperdx", "mcp-clickhouse", "clickhouse-maintenance", "deploy-marker", "detection", "autoban", "clickhouse-backup"]),
     "gateway-redis-ingress": ("gateway-redis", ["gateway-openresty", "gateway-policy-service" if "gateway-policy-service" in pods else "gateway-management-client"]),
     "mongodb-ingress": ("mongodb", ["hyperdx"]),
     "hyperdx-ingress": ("hyperdx", []),
