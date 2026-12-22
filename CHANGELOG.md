@@ -45,6 +45,7 @@ All notable changes to this chart are documented here. This project follows
 - Made detection and backup jobs pass through the ClickHouse NetworkPolicy when enabled (`networkPolicies.enabled`).
 - Fixed gateway peer synchronization and policy import row handling (`gateway.replicas`, `gateway.policyStore.enabled`).
 - `blackbox-vector` restarts when the ClickHouse credentials change; it read them only at start and kept the old password (`observability.blackbox.enabled`).
+- Turning off the stalled-process detector no longer requires valid values for its time limits (`observability.detection.detectors.stalledProcess.enabled`).
 - `gateway.sessionAffinity.enabled: false` now takes effect; the gateway previously kept client-IP affinity regardless and never used round-robin (`gateway.sessionAffinity.enabled`).
 
 ### Removed

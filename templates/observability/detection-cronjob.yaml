@@ -6,7 +6,7 @@
 {{- $files := include "kramerius.observability.detectionFiles" . | fromJson -}}
 {{- $params := list -}}
 {{- $stalled := ($detectors.stalledProcess | default dict) -}}
-{{- if ($stalled.enabled | default true) -}}
+{{- if eq (include "kramerius.observability.stalledProcessEnabled" .) "true" -}}
   {{- $budgets := ($stalled.maxRunningMinutes | default dict) -}}
   {{- if not (hasKey $budgets "default") -}}
     {{- fail "observability.detection.detectors.stalledProcess.maxRunningMinutes.default is required" -}}

@@ -77,6 +77,10 @@ elif case == "session-affinity-disabled":
     lua = find("ConfigMap", "gateway-openresty-lua")["data"]["ratelimit_config.lua"]
     affinity = lua.split("session_affinity = {", 1)[1]
     assert re.search(r"^\s*enabled\s*=\s*false,", affinity, re.M), "gateway.sessionAffinity.enabled=false must reach the balancer"
+elif case == "stalled-process-disabled":
+    detection = find("ConfigMap", "detection")
+    assert detection, "detection must render"
+    assert "stalled-process.sql" not in detection["data"], "a disabled detector must not be shipped"
 else:
     raise SystemExit(f"unknown case {case}")
 PY
@@ -105,5 +109,14 @@ check_render policy-database-provisioned "${STANDARD[@]}" \
 
 check_render session-affinity-disabled "${STANDARD[@]}" \
   --set gateway.sessionAffinity.enabled=false
+
+# Budgets of a disabled detector are not validated: turning it off must not
+# require valid values for it.
+check_render stalled-process-disabled \
+  -f "$CHART_ROOT/values.maximal.yaml" -f "$CHART_ROOT/ci/values.ci.yaml" \
+  --set observability.detection.enabled=true \
+  --set observability.detection.clickhousePassword=ci-detector \
+  --set observability.detection.detectors.stalledProcess.enabled=false \
+  --set observability.detection.detectors.stalledProcess.maxRunningMinutes.default=0
 
 exit "$failed"
