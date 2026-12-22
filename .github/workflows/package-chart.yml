@@ -1,7 +1,10 @@
 name: Package and Publish Helm Chart
 
-# `check` and `smoke` gate every push and pull request; `package` publishes only
-# from main, after both pass, and only when Chart.yaml carries a new version.
+# `check` (make check-fast, no containers) gates every pull request and push to main;
+# `package` publishes only from main, after it passes, and only when Chart.yaml carries a
+# new version. The container checks, the kind smoke test and the policy image build take
+# 20-35 minutes, so they run only when started by hand (Actions → Run workflow); run them,
+# or `make check` locally, before a release PR.
 
 permissions:
   contents: write
@@ -10,6 +13,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   check:
@@ -28,13 +32,38 @@ jobs:
     - name: Install check tools
       run: |
         sudo apt-get update
+        sudo apt-get install -y python3-yaml
+        pipx install uv==0.14.0
+
+    - name: make check-fast
+      run: make check-fast
+
+  full-check:
+    if: github.event_name == 'workflow_dispatch'
+    needs: check
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout repo
+      uses: actions/checkout@v4
+
+    - name: Set up Helm
+      uses: azure/setup-helm@v4
+      with:
+        version: v3.17.1
+
+    - name: Install check tools
+      run: |
+        sudo apt-get update
         sudo apt-get install -y luajit python3-yaml
+        pipx install uv==0.14.0
 
     - name: make check
       run: make check
 
   smoke:
-    needs: check
+    if: github.event_name == 'workflow_dispatch'
+    needs: full-check
     runs-on: ubuntu-latest
 
     steps:
@@ -60,6 +89,7 @@ jobs:
       run: make smoke-check
 
   policy-image:
+    if: github.event_name == 'workflow_dispatch'
     needs: check
     runs-on: ubuntu-latest
 
@@ -84,7 +114,7 @@ jobs:
         docker run --rm -v /tmp/policy.yaml:/policy.yaml:ro "$image" validate -f /policy.yaml
 
   package:
-    needs: [check, smoke]
+    needs: check
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
 

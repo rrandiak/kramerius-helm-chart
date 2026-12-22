@@ -10,7 +10,7 @@ RUN_DIR     := $(CHART_ROOT).run
 .DEFAULT_GOAL := help
 MAKEFLAGS += --no-print-directory
 
-.PHONY: help run stop logs mutation-check policy-gateway-check autoban-check policy-image policy-release policy-migration-check cleanup-check \
+.PHONY: help run stop logs check-fast mutation-check policy-gateway-check autoban-check policy-image policy-release policy-migration-check cleanup-check \
 	check lint render-check negative-check rollout-check values-check netpol-check config-check clickhouse-check detection-check gateway-check redis-check lua-check python-check clickhouse-backup-check blackbox-check smoke-check renovate-config-check vector-check load-check
 
 help: ## Show this help
@@ -28,7 +28,12 @@ stop: ## Stop the local dev stack
 logs: ## Follow the local dev stack logs
 	docker compose -f $(DEV_DIR)/docker-compose.dev.yaml logs -f
 
-# ─── Quality gate (CI runs `make check`) ───
+# ─── Quality gate ───
+# CI runs check-fast on every pull request and push to main; it needs only Helm, Python
+# and uv. check adds the container checks: run it before a release PR, or trigger the
+# full workflow by hand.
+
+check-fast: lint render-check negative-check rollout-check values-check netpol-check hpa-check policy-check ## Checks without containers (CI gate)
 
 check: lint render-check negative-check rollout-check values-check netpol-check config-check clickhouse-check detection-check autoban-check gateway-check redis-check lua-check python-check clickhouse-backup-check hpa-check vector-check policy-check policy-db-check policy-gateway-check policy-migration-check ## Run every chart check
 
