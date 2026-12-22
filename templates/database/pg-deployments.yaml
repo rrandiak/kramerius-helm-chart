@@ -31,7 +31,7 @@ spec:
       {{- end }}
       containers:
         - name: postgres
-          image: {{ printf "%s:%s" (default "postgres" $db.pg.image) (default "16" $db.pg.version) }}
+          image: {{ printf "%s:%s" $db.pg.image $db.pg.version }}
           imagePullPolicy: Always
           ports:
             - containerPort: 5432

@@ -68,8 +68,8 @@ spec:
           {{- end }}
           containers:
             - name: detection
-              image: {{ default "clickhouse/clickhouse-server" $image.repository }}:{{ default "25.4-alpine" $image.tag }}
-              imagePullPolicy: {{ default "IfNotPresent" $image.pullPolicy }}
+              image: {{ $image.repository }}:{{ $image.tag }}
+              imagePullPolicy: {{ $image.pullPolicy }}
               command: ["/bin/sh", "/detectors/detection-run.sh"]
               env:
                 - name: CH_HOST

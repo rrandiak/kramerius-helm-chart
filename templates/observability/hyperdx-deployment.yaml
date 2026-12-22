@@ -34,8 +34,8 @@ spec:
       {{- end }}
       containers:
         - name: hyperdx
-          image: {{ (default "hyperdx/hyperdx" ($h.image | default dict).repository) }}:{{ (default "latest" ($h.image | default dict).tag) }}
-          imagePullPolicy: {{ default "IfNotPresent" (($h.image | default dict).pullPolicy) }}
+          image: {{ $h.image.repository }}:{{ $h.image.tag }}
+          imagePullPolicy: {{ $h.image.pullPolicy }}
           ports:
             - containerPort: 8080
               name: http

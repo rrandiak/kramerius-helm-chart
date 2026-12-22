@@ -80,8 +80,8 @@ spec:
       {{- end }}
       containers:
         - name: maintenance
-          image: {{ (default "clickhouse/clickhouse-server" ($c.image | default dict).repository) }}:{{ (default "25.4-alpine" ($c.image | default dict).tag) }}
-          imagePullPolicy: {{ default "IfNotPresent" (($c.image | default dict).pullPolicy) }}
+          image: {{ $c.image.repository }}:{{ $c.image.tag }}
+          imagePullPolicy: {{ $c.image.pullPolicy }}
           command: ["/bin/sh", "/sql/clickhouse-maintenance.sh"]
           # CLICKHOUSE_USER / CLICKHOUSE_PASSWORD, which `clickhouse client` reads
           # itself — never on a command line, where `ps` would show them.

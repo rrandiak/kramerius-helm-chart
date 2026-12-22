@@ -31,8 +31,8 @@ spec:
       {{- end }}
       containers:
         - name: mcp-clickhouse
-          image: {{ (default "ghcr.io/clickhouse/mcp-clickhouse" ($m.image | default dict).repository) }}:{{ (default "0.6.0" ($m.image | default dict).tag) }}
-          imagePullPolicy: {{ default "IfNotPresent" (($m.image | default dict).pullPolicy) }}
+          image: {{ $m.image.repository }}:{{ $m.image.tag }}
+          imagePullPolicy: {{ $m.image.pullPolicy }}
           ports:
             - containerPort: 8000
               name: http

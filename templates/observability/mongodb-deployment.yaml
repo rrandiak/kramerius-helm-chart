@@ -65,8 +65,8 @@ spec:
       {{- end }}
       containers:
         - name: mongodb
-          image: {{ ($m.image | default dict).repository | default "mongo" }}:{{ ($m.image | default dict).tag | default "7" }}
-          imagePullPolicy: {{ ($m.image | default dict).pullPolicy | default "IfNotPresent" }}
+          image: {{ $m.image.repository }}:{{ $m.image.tag }}
+          imagePullPolicy: {{ $m.image.pullPolicy }}
           ports:
             - containerPort: 27017
               name: mongo

@@ -30,8 +30,8 @@ spec:
       {{- end }}
       containers:
         - name: clickhouse
-          image: {{ (default "clickhouse/clickhouse-server" ($c.image | default dict).repository) }}:{{ (default "25.4-alpine" ($c.image | default dict).tag) }}
-          imagePullPolicy: {{ default "IfNotPresent" (($c.image | default dict).pullPolicy) }}
+          image: {{ $c.image.repository }}:{{ $c.image.tag }}
+          imagePullPolicy: {{ $c.image.pullPolicy }}
           envFrom:
             - secretRef:
                 name: {{ include "kramerius.observability.clickhouseSecretName" . }}

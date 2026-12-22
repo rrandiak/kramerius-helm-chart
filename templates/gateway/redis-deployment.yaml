@@ -97,8 +97,8 @@ spec:
       {{- end }}
       containers:
         - name: redis
-          image: {{ $ri.repository | default "redis" }}:{{ $ri.tag | default "7.4.12-alpine" }}
-          imagePullPolicy: {{ $ri.pullPolicy | default "IfNotPresent" }}
+          image: {{ $ri.repository }}:{{ $ri.tag }}
+          imagePullPolicy: {{ $ri.pullPolicy }}
           command: ["/bin/sh", "/etc/redis/start.sh"]
           ports:
             - containerPort: 6379

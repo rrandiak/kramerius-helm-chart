@@ -56,8 +56,8 @@ spec:
         {{- end }}
         {{- if $observabilityEnabled }}
         - name: geoip-download
-          image: {{ (default "timberio/vector" ($v.image | default dict).repository) }}:{{ (default "0.43.0-alpine" ($v.image | default dict).tag) }}
-          imagePullPolicy: {{ default "IfNotPresent" (($v.image | default dict).pullPolicy) }}
+          image: {{ $v.image.repository }}:{{ $v.image.tag }}
+          imagePullPolicy: {{ $v.image.pullPolicy }}
           command: ["/bin/sh", "-c"]
           args:
             - |
@@ -77,7 +77,7 @@ spec:
       containers:
         - name: openresty
           image: {{ .Values.gateway.image.repository }}:{{ .Values.gateway.image.tag }}
-          imagePullPolicy: {{ .Values.gateway.image.pullPolicy | default "IfNotPresent" }}
+          imagePullPolicy: {{ .Values.gateway.image.pullPolicy }}
           {{- if $observabilityEnabled }}
           command:
             - /bin/sh
@@ -160,8 +160,8 @@ spec:
             {{- toYaml .Values.gateway.resources | nindent 12 }}
         {{- if $observabilityEnabled }}
         - name: vector
-          image: {{ (default "timberio/vector" ($v.image | default dict).repository) }}:{{ (default "0.43.0-alpine" ($v.image | default dict).tag) }}
-          imagePullPolicy: {{ default "IfNotPresent" (($v.image | default dict).pullPolicy) }}
+          image: {{ $v.image.repository }}:{{ $v.image.tag }}
+          imagePullPolicy: {{ $v.image.pullPolicy }}
           envFrom:
             - secretRef:
                 name: {{ include "kramerius.observability.clickhouseSecretName" . }}

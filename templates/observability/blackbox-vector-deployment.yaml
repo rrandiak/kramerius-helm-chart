@@ -32,8 +32,8 @@ spec:
       {{- end }}
       containers:
         - name: vector
-          image: {{ default "timberio/vector" $image.repository }}:{{ default "0.43.0-alpine" $image.tag }}
-          imagePullPolicy: {{ default "IfNotPresent" $image.pullPolicy }}
+          image: {{ $image.repository }}:{{ $image.tag }}
+          imagePullPolicy: {{ $image.pullPolicy }}
           args: ["--config", "/etc/vector/vector.yaml"]
           envFrom:
             - secretRef:
