@@ -82,13 +82,34 @@ Base values and profile overlays:
 - [`values.minimal.yaml`](values.minimal.yaml)
 - [`values.maximal.yaml`](values.maximal.yaml)
 
+The profiles carry no secrets. Put them in a site values file; the render fails while the
+Tomcat passwords are missing, and the database passwords default to `changeme`:
+
+```yaml
+# values.site.yaml
+krameriusPublic:
+  env:
+    TOMCAT_PASSWORD: <password>
+krameriusCurator:
+  env:
+    TOMCAT_PASSWORD: <password>
+databases:
+  kramerius: {jdbc: {password: <password>}}
+  process: {jdbc: {password: <password>}}
+  users: {jdbc: {password: <password>}}
+  cache: {jdbc: {password: <password>}}     # CDK profile only
+```
+
+Components that need further secrets, such as observability, say so in their docs and fail
+the render until they are set.
+
 Example:
 
 ```bash
 helm upgrade --install kramerius . \
   --namespace kramerius --create-namespace \
-  -f values.yaml \
-  -f values.standard.yaml
+  -f values.standard.yaml \
+  -f values.site.yaml
 ```
 
 Kustomize with Helm chart:
@@ -103,13 +124,13 @@ helmCharts:
     releaseName: kramerius
     namespace: kramerius
     version: 1.4.0
-    valuesFile: values.yaml
+    valuesFile: values.site.yaml
 ```
 
-Apply:
+Apply (`kubectl apply -k` cannot inflate `helmCharts`; render with Helm enabled first):
 
 ```bash
-kubectl apply -k .
+kubectl kustomize --enable-helm . | kubectl apply -f -
 ```
 
 ## Values Reference

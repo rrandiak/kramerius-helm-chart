@@ -313,7 +313,7 @@ flowchart TD
 
 ### 4.2 Database
 
-Each database role is an independent PostgreSQL instance (CNPG cluster or deployable PG subchart). Roles do not share a server or cluster. Values key mapping: Kramerius DB → `databases.kramerius`, Users DB → `databases.users`, Process Manager DB → `databases.process`, Cache DB → `databases.cache`, gateway policy DB → `databases.gateway` (only with the policy store).
+Each database role is an independent PostgreSQL instance (a CNPG cluster, an in-chart PostgreSQL Deployment, or an external server). Roles do not share a server or cluster. Values key mapping: Kramerius DB → `databases.kramerius`, Users DB → `databases.users`, Process Manager DB → `databases.process`, Cache DB → `databases.cache`, gateway policy DB → `databases.gateway` (only with the policy store).
 
 #### Standard
 

@@ -58,6 +58,18 @@ through a named collection; the password is not embedded in detector SQL.
 | `Secret` | `<role>-pg-secret` | `kubernetes.io/basic-auth` credentials; skipped if `existingSecret` set |
 | `PersistentVolumeClaim` | `<role>-pg-data` | Data volume from `databases.<role>.pg.storage.*` |
 
+Every pg-mode role runs the same image, set once for all roles:
+
+| Key | Default | Notes |
+|---|---|---|
+| `databases.pg.image` | `postgres` | Image repository |
+| `databases.pg.version` | `16.16` | Image tag; pinned to a patch release so every pod runs the same build |
+| `databases.pg.pullSecret` | `""` | Optional image pull Secret name |
+
+Changing `version` across a PostgreSQL major version does not migrate the data directory;
+the pod fails to start on the old one. Move the data with `pg_dump` or logical replication
+into a new role instead, as `HOW-TO-MIGRATE-DBS.md` does for the old stack.
+
 ### External mode
 
 No workload resources (Deployment, Service, PVC) are rendered. A credential Secret is still created unless `existingSecret` is set.
