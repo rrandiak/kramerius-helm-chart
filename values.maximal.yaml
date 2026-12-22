@@ -690,7 +690,6 @@ observability:
     # Both required unless existingSecret is set. Generate: openssl rand -hex 32
     authToken: "maximal-example-token"
     clickhousePassword: "maximal-example-readonly-password"
-    processDatabasePassword: "maximal-example-process-detector-password"
     existingSecret: ""
     extraAllowedHosts: []
     trustedProxies: []

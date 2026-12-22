@@ -1275,10 +1275,6 @@ observability:
     # Password for the read-only `mcp` ClickHouse user.
     # Required unless existingSecret is set. Generate: openssl rand -hex 32
     clickhousePassword: ""
-    # Opt-in stalled-process detector credential. Requires CNPG and a ClickHouse admin user.
-    processDatabasePassword: ""
-    # Existing basic-auth Secret (username=process_detector, password); replaces the chart Secret.
-    processDatabaseExistingSecret: ""
     # Secret with keys `auth-token` and `clickhouse-password`. When set, the two
     # values above are ignored and the chart renders no Secret of its own.
     # The clickhouse-maintenance Job sets the `mcp` user's password from this
@@ -1325,6 +1321,10 @@ observability:
     # Secret with keys `clickhouse-password` and optionally `webhook-url`;
     # overrides the two values above.
     existingSecret: ""
+    # Opt-in stalled-process detector credential. Requires CNPG and a ClickHouse admin user.
+    processDatabasePassword: ""
+    # Existing basic-auth Secret (username=process_detector, password); replaces the chart Secret.
+    processDatabaseExistingSecret: ""
     detectors:
       # Availability SLO burn per endpoint; both windows must burn to fire.
       errorBudgetBurn:
