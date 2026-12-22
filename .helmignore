@@ -3,6 +3,12 @@
 *.tgz
 docs/
 .run/
+__pycache__/
+*.pyc
+.gitignore
+Makefile
+renovate.json
+HELM_ARCHITECTURE.md
 dev/
 files/*/README.md
 files/gateway/policy/
