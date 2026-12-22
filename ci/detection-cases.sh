@@ -16,7 +16,7 @@ readonly DETECTOR_PASSWORD="ci-detector"
 readonly SLO_TARGET="0.9"
 readonly BURN_RATE="1"
 readonly WEBHOOK_IMAGE="python:3.13.2-alpine"
-readonly POSTGRES_IMAGE="postgres:16.6-alpine"
+readonly POSTGRES_IMAGE="postgres:16.16-alpine"
 readonly IMAGE="$(python3 - "$CHART_ROOT/values.yaml" <<'PY'
 import sys, yaml
 image = yaml.safe_load(open(sys.argv[1]))["observability"]["clickhouse"]["image"]

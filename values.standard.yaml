@@ -71,7 +71,7 @@ krameriusCurator:
 processManager:
   image:
     repository: ceskaexpedice/process-manager
-    tag: "1.5"
+    tag: "1.5.3"
 
 # Lock Server uses chart defaults (hazelcast image + resources).
 

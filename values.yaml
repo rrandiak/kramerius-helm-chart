@@ -84,7 +84,7 @@ gateway:
   nodeFailureTolerationSeconds: 30
   image:
     repository: openresty/openresty
-    tag: "1.27.1.2-3-alpine"
+    tag: "1.27.1.2-13-alpine"
     pullPolicy: IfNotPresent
     pullSecret: ""
     policy:
@@ -229,7 +229,7 @@ gateway:
     existingSecret: ""  # when set: REDIS_PASSWORD sourced from secretKeyRef (key: "password")
     image:
       repository: redis
-      tag: "7-alpine"
+      tag: "7.4.12-alpine"
       pullPolicy: IfNotPresent
       pullSecret: ""
     storage:
@@ -260,7 +260,7 @@ gateway:
       existingClaim: ""
     image:
       repository: python
-      tag: "3.12-slim"
+      tag: "3.12.16-slim"
       pullPolicy: IfNotPresent
       pullSecret: ""
     resources:
@@ -560,7 +560,7 @@ processManager:
   shadowEnv: {}
   image:
     repository: ceskaexpedice/process-manager
-    tag: "1.5"
+    tag: "1.5.3"
     pullPolicy: Always
     pullSecret: ""
   env:
@@ -821,7 +821,7 @@ databases:
   # Shared PG image defaults used in pg mode.
   pg:
     image: postgres
-    version: "16"
+    version: "16.16"
     pullSecret: ""
 
   # Core app DB.
@@ -1394,7 +1394,7 @@ observability:
   hyperdx:
     image:
       repository: hyperdx/hyperdx
-      tag: "latest"
+      tag: "2.49.0"
       pullPolicy: IfNotPresent
       pullSecret: ""
     # Required when observability.enabled=true unless existingSecret is set.
@@ -1413,7 +1413,7 @@ observability:
   mongodb:
     image:
       repository: mongo
-      tag: "7"
+      tag: "7.0.50"
       pullPolicy: IfNotPresent
       pullSecret: ""
     storage:

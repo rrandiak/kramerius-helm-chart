@@ -30,7 +30,7 @@ gateway:
 
   image:
     repository: openresty/openresty
-    tag: "1.27.1.2-3-alpine"
+    tag: "1.27.1.2-13-alpine"
     pullPolicy: IfNotPresent
     pullSecret: ""
     policy:
@@ -218,7 +218,7 @@ gateway:
     existingSecret: ""
     image:
       repository: redis
-      tag: "7-alpine"
+      tag: "7.4.12-alpine"
       pullPolicy: IfNotPresent
       pullSecret: ""
     storage:
@@ -281,7 +281,7 @@ gateway:
       allowedUsers: []
     image:
       repository: python
-      tag: "3.12-slim"
+      tag: "3.12.16-slim"
       pullPolicy: IfNotPresent
       pullSecret: ""
     resources:

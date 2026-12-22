@@ -36,6 +36,7 @@ All notable changes to this chart are documented here. This project follows
 - Worker groups inherit resource defaults unless overridden (`workersDefaults.resources`).
 - The gateway Redis writes an append-only file, so an unclean stop no longer loses up to 15 minutes of `gw:state` (no value; existing RDB data is kept).
 - kramerius-public and kramerius-curator get readiness probes by default (`krameriusPublic.readinessProbe`, `krameriusCurator.readinessProbe`); `TOMCAT_PASSWORD` is required.
+- Default images are pinned to exact versions, so every node runs the same build: OpenResty `1.27.1.2-13-alpine`, Redis `7.4.12-alpine`, Python `3.12.16-slim`, process-manager `1.5.3`, HyperDX `2.49.0`, MongoDB `7.0.50`, PostgreSQL `16.16` (`*.image.tag`, `databases.pg.version`).
 
 ### Fixed
 

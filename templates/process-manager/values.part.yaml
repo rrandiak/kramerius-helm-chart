@@ -11,7 +11,7 @@
 processManager:
   image:
     repository: ceskaexpedice/process-manager
-    tag: "1.5"
+    tag: "1.5.3"
     pullPolicy: Always
     # Optional imagePullSecret name for process-manager image.
     pullSecret: ""

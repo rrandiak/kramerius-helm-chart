@@ -84,7 +84,7 @@ visible to the chart; after rotating one, restart the consumers by hand.
   (dict "mongodb" $v.observability.mongodb.image)
   (dict "otel-collector" $v.observability.otel.collector.image)
   (dict "mcp-clickhouse" $v.observability.mcp.image)
-  (dict "process-db-grants" (dict "repository" "postgres" "tag" "16.6-alpine"))
+  (dict "process-db-grants" (dict "repository" "postgres" "tag" "16.16-alpine"))
   (dict "postgres" (dict "repository" $v.databases.pg.image "tag" $v.databases.pg.version)) -}}
 {{- $pairs := list -}}
 {{- range $entry := $images -}}

@@ -327,7 +327,7 @@ observability:
   hyperdx:
     image:
       repository: hyperdx/hyperdx
-      tag: "latest"
+      tag: "2.49.0"
       pullPolicy: IfNotPresent
       pullSecret: ""
     # Stable random string shared between HyperDX internal services.
@@ -348,7 +348,7 @@ observability:
   mongodb:
     image:
       repository: mongo
-      tag: "7"
+      tag: "7.0.50"
       pullPolicy: IfNotPresent
       pullSecret: ""
     storage:

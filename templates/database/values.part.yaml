@@ -15,7 +15,7 @@ databases:
   # Shared PG image defaults used in pg mode.
   pg:
     image: postgres
-    version: "16"
+    version: "16.16"
     pullSecret: ""
 
   # Core app DB.

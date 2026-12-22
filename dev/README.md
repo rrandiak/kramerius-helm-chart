@@ -34,14 +34,14 @@ Open `http://localhost:8080` — gateway management UI.
 
 | | |
 |-|-|
-| **Image** | `redis:7-alpine` |
+| **Image** | `redis:7.4.12-alpine` |
 | **Port** | `6379:6379` (host-exposed for inspection) |
 
 ### `gateway-management`
 
 | | |
 |-|-|
-| **Image** | `python:3.12-slim` (no custom build; dependencies installed at startup) |
+| **Image** | `python:3.12.16-slim` (no custom build; dependencies installed at startup) |
 | **Port** | `${GATEWAY_MANAGER_PORT:-8080}:8080` |
 | **Volumes** | `../files/gateway → /app` (read-only) |
 | **Startup** | Runs `pip install redis` then `python /app/management.py 8080` |

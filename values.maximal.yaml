@@ -70,7 +70,7 @@ gateway:
   replicas: 2
   image:
     repository: openresty/openresty
-    tag: "1.27.1.2-3-alpine"
+    tag: "1.27.1.2-13-alpine"
     pullPolicy: IfNotPresent
     pullSecret: "registry-pull-secret"
     policy:
@@ -130,7 +130,7 @@ gateway:
     password: ""
     image:
       repository: redis
-      tag: "7-alpine"
+      tag: "7.4.12-alpine"
       pullPolicy: IfNotPresent
       pullSecret: ""
     storage:
@@ -160,7 +160,7 @@ gateway:
       existingClaim: ""
     image:
       repository: python
-      tag: "3.12-slim"
+      tag: "3.12.16-slim"
       pullPolicy: IfNotPresent
       pullSecret: "registry-pull-secret"
     resources:
@@ -354,7 +354,7 @@ krameriusCurator:
 processManager:
   image:
     repository: ceskaexpedice/process-manager
-    tag: "1.5"
+    tag: "1.5.3"
     pullPolicy: Always
   env:
     JAVA_OPTS: "-Xms512M -Xmx2G"
@@ -725,7 +725,7 @@ observability:
   hyperdx:
     image:
       repository: hyperdx/hyperdx
-      tag: "latest"
+      tag: "2.49.0"
       pullPolicy: IfNotPresent
       pullSecret: "registry-pull-secret"
     # Required when observability.enabled=true. Generate: openssl rand -hex 32
@@ -741,7 +741,7 @@ observability:
   mongodb:
     image:
       repository: mongo
-      tag: "7"
+      tag: "7.0.50"
       pullPolicy: IfNotPresent
       pullSecret: "registry-pull-secret"
     storage:

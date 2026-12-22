@@ -51,7 +51,7 @@ spec:
       {{- if eq (include "kramerius.observability.stalledProcessEnabled" .) "true" }}
       initContainers:
         - name: process-db-grants
-          image: postgres:16.6-alpine
+          image: postgres:16.16-alpine
           imagePullPolicy: IfNotPresent
           command: ["/bin/sh", "/sql/process-db-grants.sh"]
           env:
