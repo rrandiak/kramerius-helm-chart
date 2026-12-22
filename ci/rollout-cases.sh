@@ -10,14 +10,16 @@ failed=0
 # checksum <annotation> [helm args...] — value of one checksum/<annotation> line
 checksum() {
   local annotation="$1"
-  local -a detection_args=()
+  local -a extra_args=()
   shift
   if [[ "$annotation" == detection-config ]]; then
-    detection_args=(--set observability.detection.enabled=true --set observability.detection.detectors.stalledProcess.enabled=true --set observability.detection.clickhousePassword=ci-detector --set observability.detection.processDatabasePassword=ci-process)
+    extra_args=(--set observability.detection.enabled=true --set observability.detection.detectors.stalledProcess.enabled=true --set observability.detection.clickhousePassword=ci-detector --set observability.detection.processDatabasePassword=ci-process)
+  elif [[ "$annotation" == blackbox-vector-config ]]; then
+    extra_args=(--set observability.blackbox.enabled=true)
   fi
   helm template kramerius "$CHART_ROOT" \
       -f "$CHART_ROOT/values.maximal.yaml" -f "$CHART_ROOT/ci/values.ci.yaml" \
-      "${detection_args[@]}" "$@" |
+      "${extra_args[@]}" "$@" |
     awk -v key="checksum/$annotation:" '$1 == key && !found { print $2; found = 1 }'
 }
 
@@ -55,7 +57,7 @@ expect_rollout "ClickHouse log level change rolls ClickHouse" \
 
 # Env from a Secret is read once at container start: every consumer must roll.
 readonly PASSWORD_CHANGE="observability.clickhouse.password=rotated"
-for annotation in clickhouse-config otel-collector-config hyperdx-credentials gateway-openresty; do
+for annotation in clickhouse-config otel-collector-config hyperdx-credentials gateway-openresty blackbox-vector-config; do
   expect_rollout "ClickHouse password rotation rolls $annotation" \
     "$annotation" rolls "$PASSWORD_CHANGE"
 done

@@ -24,7 +24,7 @@ spec:
         app.kubernetes.io/name: blackbox-vector
         app.kubernetes.io/component: observability
       annotations:
-        checksum/blackbox-vector-config: {{ mustToJson (dict "config" (include "kramerius.observability.blackboxVectorConfig" .) "sources" ($b.sources | default list)) | sha256sum | quote }}
+        checksum/blackbox-vector-config: {{ mustToJson (dict "config" (include "kramerius.observability.blackboxVectorConfig" .) "sources" ($b.sources | default list) "credentials" (include "kramerius.checksum.clickhouseCredentials" .)) | sha256sum | quote }}
     spec:
       {{- if $image.pullSecret }}
       imagePullSecrets:
