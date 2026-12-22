@@ -1,6 +1,21 @@
-{{- range splitList "," (include "kramerius.database.roles" . | trim) }}
-{{- if eq (include "kramerius.database.roleMode" (dict "root" $ "role" .)) "pg" }}
+{{- range $role := splitList "," (include "kramerius.database.roles" . | trim) }}
+{{- if eq (include "kramerius.database.roleMode" (dict "root" $ "role" $role)) "pg" }}
 ---
-{{ include "kramerius.database.pgService" (dict "root" $ "role" .) }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "kramerius.database.pgServiceName" (dict "role" $role) }}
+  namespace: {{ $.Values.namespace }}
+  labels:
+    {{- include "kramerius.labels" $ | nindent 4 }}
+    app.kubernetes.io/name: {{ printf "%s-pg" $role }}
+    app.kubernetes.io/component: database
+spec:
+  selector:
+    app.kubernetes.io/name: {{ printf "%s-pg" $role }}
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: 5432
 {{- end }}
 {{- end }}

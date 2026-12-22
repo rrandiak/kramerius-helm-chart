@@ -1,6 +1,44 @@
-{{- range splitList "," (include "kramerius.database.roles" . | trim) }}
-{{- if eq (include "kramerius.database.roleMode" (dict "root" $ "role" .)) "cnpg" }}
+{{- range $role := splitList "," (include "kramerius.database.roles" . | trim) }}
+{{- if eq (include "kramerius.database.roleMode" (dict "root" $ "role" $role)) "cnpg" }}
+{{- $roleCfg := fromJson (include "kramerius.database.roleConfig" (dict "root" $ "role" $role)) }}
+{{- $cnpg := index $roleCfg "cnpg" | default dict }}
+{{- $cluster := index $cnpg "cluster" | default dict }}
+{{- $storage := index $cnpg "storage" | default dict }}
+{{- $jdbc := index $roleCfg "jdbc" | default dict }}
 ---
-{{ include "kramerius.database.cnpgCluster" (dict "root" $ "role" .) }}
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ default (printf "%s-db" $role) $cluster.name }}
+  namespace: {{ $.Values.namespace }}
+  labels:
+    {{- include "kramerius.labels" $ | nindent 4 }}
+spec:
+  instances: {{ default 1 $cluster.instances }}
+  storage:
+    size: {{ default "10Gi" $storage.size }}
+    {{- if $storage.storageClass }}
+    storageClass: {{ $storage.storageClass }}
+    {{- end }}
+  {{- if $cluster.maxConnections }}
+  postgresql:
+    parameters:
+      max_connections: {{ $cluster.maxConnections | quote }}
+  {{- end }}
+  {{- $managedRoles := list }}
+  {{- if and (eq $role "process") (eq (include "kramerius.observability.stalledProcessEnabled" $) "true") }}
+  {{- $managedRoles = append $managedRoles (dict "name" "process_detector" "ensure" "present" "login" true "createdb" false "createrole" false "superuser" false "passwordSecret" (dict "name" (include "kramerius.observability.processDatabaseSecretName" $ | trim))) }}
+  {{- end }}
+  {{- if $managedRoles }}
+  managed:
+    roles:
+      {{- toYaml $managedRoles | nindent 6 }}
+  {{- end }}
+  bootstrap:
+    initdb:
+      database: {{ default $role $jdbc.database }}
+      owner: {{ default $role $jdbc.username }}
+      secret:
+        name: {{ include "kramerius.database.secretName" (dict "root" $ "role" $role) }}
 {{- end }}
 {{- end }}

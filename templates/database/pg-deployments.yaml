@@ -1,6 +1,60 @@
-{{- range splitList "," (include "kramerius.database.roles" . | trim) }}
-{{- if eq (include "kramerius.database.roleMode" (dict "root" $ "role" .)) "pg" }}
+{{- $db := .Values.databases | default dict }}
+{{- range $role := splitList "," (include "kramerius.database.roles" . | trim) }}
+{{- if eq (include "kramerius.database.roleMode" (dict "root" $ "role" $role)) "pg" }}
+{{- $roleCfg := fromJson (include "kramerius.database.roleConfig" (dict "root" $ "role" $role)) }}
+{{- $jdbc := index $roleCfg "jdbc" | default dict }}
+{{- $secretName := include "kramerius.database.secretName" (dict "root" $ "role" $role) }}
 ---
-{{ include "kramerius.database.pgDeployment" (dict "root" $ "role" .) }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ printf "%s-pg" $role }}
+  namespace: {{ $.Values.namespace }}
+  labels:
+    {{- include "kramerius.labels" $ | nindent 4 }}
+    app.kubernetes.io/name: {{ printf "%s-pg" $role }}
+    app.kubernetes.io/component: database
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ printf "%s-pg" $role }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ printf "%s-pg" $role }}
+        app.kubernetes.io/component: database
+    spec:
+      {{- if $db.pg.pullSecret }}
+      imagePullSecrets:
+        - name: {{ $db.pg.pullSecret | quote }}
+      {{- end }}
+      containers:
+        - name: postgres
+          image: {{ printf "%s:%s" (default "postgres" $db.pg.image) (default "16" $db.pg.version) }}
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 5432
+              name: postgres
+          env:
+            - name: POSTGRES_DB
+              value: {{ default $role $jdbc.database | quote }}
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: username
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: password
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ printf "%s-pg-data" $role }}
 {{- end }}
 {{- end }}

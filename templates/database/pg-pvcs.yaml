@@ -1,6 +1,22 @@
-{{- range splitList "," (include "kramerius.database.roles" . | trim) }}
-{{- if eq (include "kramerius.database.roleMode" (dict "root" $ "role" .)) "pg" }}
+{{- range $role := splitList "," (include "kramerius.database.roles" . | trim) }}
+{{- if eq (include "kramerius.database.roleMode" (dict "root" $ "role" $role)) "pg" }}
+{{- $roleCfg := fromJson (include "kramerius.database.roleConfig" (dict "root" $ "role" $role)) }}
+{{- $pg := index $roleCfg "pg" | default dict }}
+{{- $storage := index $pg "storage" | default dict }}
 ---
-{{ include "kramerius.database.pgPvc" (dict "root" $ "role" .) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ printf "%s-pg-data" $role }}
+  namespace: {{ $.Values.namespace }}
+  labels:
+    {{- include "kramerius.labels" $ | nindent 4 }}
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: {{ default $.Values.defaultStorageClass $storage.storageClass | quote }}
+  resources:
+    requests:
+      storage: {{ default "10Gi" $storage.size }}
 {{- end }}
 {{- end }}
