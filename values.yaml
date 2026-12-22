@@ -273,6 +273,7 @@ gateway:
   policyStore:
     enabled: false
     database:
+      provision: false
       existingSecret: ""
     publishIntervalSeconds: 5
   slack:

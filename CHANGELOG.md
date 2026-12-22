@@ -18,7 +18,7 @@ All notable changes to this chart are documented here. This project follows
 - Added opt-in NetworkPolicies for data stores and MCP servers (`networkPolicies.enabled`).
 - Added CPU-based public application autoscaling with readiness gating and disruption protection (`krameriusPublic.autoscaling.enabled`).
 - Added per-pod GeoIP downloads, gateway HTTP probes, and node failure tolerations (`observability.enabled`, `gateway.nodeFailureTolerationSeconds`).
-- Added a PostgreSQL policy store, snapshot publisher, `gwctl`, and Slack policy service (`gateway.policyStore.enabled`).
+- Added a PostgreSQL policy store, snapshot publisher, `gwctl`, and Slack policy service (`gateway.policyStore.enabled`, `gateway.policyStore.database.provision`).
 - Added automatic temporary bans from detection decisions, with dry-run mode and an enforcement switch (`gateway.autoBan.enabled`, `gateway.autoBan.mode`).
 - Added multi-replica gateways with rendezvous client affinity and bounded GCRA peer synchronization (`gateway.replicas`).
 - Added kramerius-agents: the public MCP server over the Kramerius client API and the agent documents (`/llms.txt`, `/agents/…`), served through the gateway (`agents.enabled`, `agents.mcp.enabled`).
@@ -77,6 +77,7 @@ through `workersDefaults.resources`, unless a group overrides them.
 The `gw:state` to PostgreSQL import is manual and one-way; Helm does not perform it.
 Follow the runbook in [`templates/gateway/README.md`](templates/gateway/README.md) using
 [`files/gateway/migrate-gw-state.sh`](files/gateway/migrate-gw-state.sh). Keep the policy
-store disabled while preparing the import, compare the compiled snapshot with the old Redis
-blob, verify profile and rule order, then enable `gateway.policyStore.enabled` deliberately.
+store disabled and set `gateway.policyStore.database.provision: true` to create its database
+first, run the import, compare the compiled snapshot with the old Redis blob, verify profile
+and rule order, then enable `gateway.policyStore.enabled` deliberately.
 Do not treat this step as part of a routine chart upgrade.

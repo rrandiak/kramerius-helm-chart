@@ -66,6 +66,11 @@ if case == "tomcat-logs-existing-claim":
     volume, mount, _ = log_volume(find("StatefulSet", "worker-curator"), "worker-process-logs", "/root/.processplatform")
     assert volume["persistentVolumeClaim"]["claimName"] == "shared-process-logs", "worker process logs: wrong claim"
     assert "subPathExpr" not in mount, "worker process logs already write per-pod subdirectories"
+elif case == "policy-database-provisioned":
+    assert find("Cluster", "gateway-db"), "gateway-db must exist before the gw:state import"
+    assert not find("Deployment", "gateway-policy-service"), "the publisher must not run before the import"
+    lua = find("ConfigMap", "gateway-openresty-lua")["data"]["ratelimit_config.lua"]
+    assert "policy_store = false" in lua, "the gateway must keep reading gw:state until the cutover"
 else:
     raise SystemExit(f"unknown case {case}")
 PY
@@ -88,5 +93,8 @@ check_render tomcat-logs-existing-claim "${STANDARD[@]}" \
   --set workersDefaults.tomcatLogs.existingClaim=shared-logs \
   --set workersDefaults.processLogs.type=existingClaim \
   --set workersDefaults.processLogs.existingClaim=shared-process-logs
+
+check_render policy-database-provisioned "${STANDARD[@]}" \
+  --set gateway.policyStore.database.provision=true
 
 exit "$failed"

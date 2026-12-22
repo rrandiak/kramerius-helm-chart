@@ -116,7 +116,7 @@ databases:
         size: 10Gi
         storageClass: ""
 
-  # Policy store DB; rendered only when gateway.policyStore.enabled is true.
+  # Policy store DB; rendered when gateway.policyStore.enabled or gateway.policyStore.database.provision is true.
   gateway:
     # Per-role mode override: cnpg | pg | external. Empty = inherit databases.mode.
     mode: ""

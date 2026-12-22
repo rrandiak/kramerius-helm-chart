@@ -70,6 +70,9 @@ if [[ "$yes" != true ]]; then
   read -r -p 'Continue? [y/N] ' answer
   [[ "$answer" == y || "$answer" == Y || "$answer" == yes ]] || { echo 'Import cancelled'; exit 1; }
 fi
+# The policy service creates the schema when it starts, but the import runs
+# before the service is enabled, so the database may still be empty.
+run_gwctl migrate
 run_gwctl import --from-redis
 run_gwctl snapshot >"$work/snapshot.json"
 python3 - "$work/state.json" "$work/snapshot.json" <<'PY'

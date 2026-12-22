@@ -41,7 +41,6 @@ export GWCTL_REDIS_URL="redis://127.0.0.1:$REDISPORT/0"
 cd "$ROOT/files/gateway/policy"
 uv sync --frozen >/dev/null
 gwctl_bin="$ROOT/files/gateway/policy/.venv/bin/gwctl"
-"$gwctl_bin" migrate >/dev/null
 redis-cli -u "$GWCTL_REDIS_URL" SET gw:state "$(cat "$ROOT/ci/fixtures/gateway-gw-state.json")" >/dev/null
 before="$(redis-cli -u "$GWCTL_REDIS_URL" --raw GET gw:state)"
 GWCTL_BIN="$gwctl_bin" "$ROOT/files/gateway/migrate-gw-state.sh" test policy --direct --yes >"$WORK/output"

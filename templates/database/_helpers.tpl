@@ -28,6 +28,9 @@ Returns: "cnpg", "pg", or "external".
 Database roles used for rendering DB resources and configuration sections.
 Base roles: kramerius, process, users.
 Cache role is enabled only in CDK mode.
+Gateway role exists once the policy store is enabled, or earlier with
+gateway.policyStore.database.provision so gw:state can be imported before the
+gateway switches to the snapshot.
 */}}
 {{/* Comma-separated role names (not JSON): Helm 4 fromJson() expects an object; arrays break iteration. */}}
 {{- define "kramerius.database.roles" -}}
@@ -36,7 +39,8 @@ Cache role is enabled only in CDK mode.
 {{- if ($cdk.enabled | default false) -}}
 {{- $roles = append $roles "cache" -}}
 {{- end -}}
-{{- if ((.Values.gateway | default dict).policyStore | default dict).enabled -}}
+{{- $policyStore := (.Values.gateway | default dict).policyStore | default dict -}}
+{{- if or $policyStore.enabled ($policyStore.database | default dict).provision -}}
 {{- $roles = append $roles "gateway" -}}
 {{- end -}}
 {{- join "," $roles -}}

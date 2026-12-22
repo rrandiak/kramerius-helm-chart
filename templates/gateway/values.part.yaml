@@ -297,6 +297,10 @@ gateway:
     # Enable the Slack publisher and make OpenResty consume gw:snapshot.
     enabled: false
     database:
+      # Create the policy database while enabled is still false, so gw:state can be
+      # imported (files/gateway/migrate-gw-state.sh) before the gateway switches over.
+      # Implied by enabled.
+      provision: false
       # Use an existing Secret with `username` and `password` keys.
       existingSecret: ""
     # How often the service compiles policy and refreshes the Redis snapshot.

@@ -62,6 +62,7 @@ untouched.
 | Value | Default | Purpose |
 |---|---:|---|
 | `gateway.policyStore.enabled` | `false` | Enable the database-backed publisher and `gw:snapshot` reader |
+| `gateway.policyStore.database.provision` | `false` | Create the policy database before `enabled`, for the `gw:state` import |
 | `gateway.policyStore.database.existingSecret` | `""` | Existing database Secret with `username` and `password` keys |
 | `gateway.policyStore.publishIntervalSeconds` | `5` | Snapshot compile and publish interval |
 | `gateway.image.policy.repository` | `kramerius-gateway-policy` | Policy CLI and service image repository |
@@ -82,9 +83,14 @@ docker run --rm -e GWCTL_DATABASE_URL='postgresql://gateway:<password>@host.dock
 `gwctl apply -f policy.yaml`, `gwctl ban add ...`, `gwctl ban list`,
 `gwctl profile move ...`, and `gwctl publish --force` use the same connection.
 The one-time migration from `gw:state` is explicit and never runs during an
-upgrade. Keep `gateway.policyStore.enabled: false` while you prepare for it.
-Run the wrapper from an operator workstation with `kubectl` and either local
-`gwctl` or Docker available:
+upgrade. Keep `gateway.policyStore.enabled: false` until it is done: enabling
+it first would publish an empty policy that the gateway then enforces.
+
+1. Set `gateway.policyStore.database.provision: true` and upgrade. This creates
+   the `gateway` database while the gateway still reads `gw:state` and the
+   management client keeps running.
+2. From an operator workstation with `kubectl` and either local `gwctl` or
+   Docker available, run the wrapper. It creates the schema, then imports:
 
 ```sh
 GATEWAY_DB_PASSWORD='<gateway role password>' \
@@ -97,11 +103,17 @@ namespace, asks before
 importing, then prints a normalized legacy/compiled comparison and profile
 order on both sides. Review the order and rule fields before changing values.
 Use `--yes` only for an explicitly reviewed scripted run; `--direct` skips
-port-forwarding when both service URLs are already reachable. The wrapper
-leaves `gw:state` untouched. After a successful review, set
-`gateway.policyStore.enabled: true` and upgrade. To roll back, set it to
-`false` and restore the old management client setting; the legacy Redis state
-remains available.
+port-forwarding and uses `GWCTL_DATABASE_URL` and `GWCTL_REDIS_URL` as set,
+which is how to reach a `pg` or `external` database. The wrapper leaves
+`gw:state` untouched.
+
+3. After a successful review, set `gateway.policyStore.enabled: true`, set
+   `gateway.managementClient.enabled: false`, and upgrade.
+
+To roll back, set `enabled` back to `false` and restore the old management
+client setting; the legacy Redis state remains available. Keep `provision:
+true` while rolled back: with both switches off the chart stops rendering the
+`gateway-db` Cluster, and Helm deletes it together with the imported policy.
 
 ### Slack route
 
