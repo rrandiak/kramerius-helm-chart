@@ -2,6 +2,7 @@
 
   parse   <manifest>                 exit non-zero unless every document parses as YAML
   leaks   <manifest> <marker>        exit non-zero if <marker> appears outside a kind: Secret
+  mounts  <manifest>                 exit non-zero if a volumeMount names no volume of its pod
   extract <manifest> <dir> <key>...  write ConfigMap data entries named <key> (globs allowed)
                                      to <dir>/<configmap>/<key>
 """
@@ -44,6 +45,34 @@ def leaks(manifest: pathlib.Path, marker: str) -> list[str]:
         for document in load_documents(manifest)
         if document.get("kind") != "Secret" and marker in yaml.safe_dump(document)
     ]
+
+
+def dangling_mounts(manifest: pathlib.Path) -> list[str]:
+    """Mounts with no matching pod volume or volumeClaimTemplate.
+
+    Helm renders these without complaint; the API server rejects the pod.
+    """
+    dangling = []
+    for document in load_documents(manifest):
+        spec = document.get("spec") or {}
+        if document.get("kind") == "CronJob":
+            spec = ((spec.get("jobTemplate") or {}).get("spec") or {})
+        pod_spec = (spec.get("template") or {}).get("spec")
+        if not pod_spec:
+            continue
+
+        volumes = {volume["name"] for volume in pod_spec.get("volumes") or []}
+        volumes |= {claim["metadata"]["name"] for claim in spec.get("volumeClaimTemplates") or []}
+        containers = (pod_spec.get("containers") or []) + (pod_spec.get("initContainers") or [])
+        for container in containers:
+            for mount in container.get("volumeMounts") or []:
+                if mount["name"] not in volumes:
+                    dangling.append(
+                        f"{document['kind']}/{document['metadata']['name']} "
+                        f"container {container['name']} mounts {mount['name']}"
+                    )
+
+    return dangling
 
 
 def select(manifest: pathlib.Path, target: pathlib.Path, maintenance: bool) -> int:
@@ -162,6 +191,12 @@ def main(arguments: list[str]) -> int:
         for resource in leaked:
             print(f"{manifest}: credential outside a Secret in {resource}", file=sys.stderr)
         return 1 if leaked else 0
+
+    if command == "mounts":
+        dangling = dangling_mounts(manifest)
+        for mount in dangling:
+            print(f"{manifest}: {mount}, which is not a volume of that pod", file=sys.stderr)
+        return 1 if dangling else 0
 
     if command == "extract":
         written = extract(manifest, pathlib.Path(arguments[2]), arguments[3:])

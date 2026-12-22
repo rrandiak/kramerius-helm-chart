@@ -81,6 +81,7 @@ spec:
             - mountPath: /usr/local/tomcat/logs
               name: process-manager-tomcat-logs
               readOnly: false
+              {{- with include "kramerius.tomcatLogsSubPath" .Values.processManager.tomcatLogs | trim }}{{ . | nindent 14 }}{{ end }}
           {{- with .Values.processManager.livenessProbe }}
           livenessProbe:
             {{- toYaml . | nindent 12 }}
@@ -101,5 +102,5 @@ spec:
             name: process-manager-config
         {{- end }}
 {{ include "kramerius.perAppJavaagentVolumes" (dict "root" . "javaagents" (.Values.processManager.javaagents | default list) "otelComp" ((.Values.observability | default dict).otel | default dict).processManager) | nindent 8 }}
-{{- include "kramerius.tomcatLogsNfsVolume" (dict "root" . "volumeName" "process-manager-tomcat-logs" "tomcatLogs" .Values.processManager.tomcatLogs) | nindent 8 }}
+{{- include "kramerius.tomcatLogsVolume" (dict "root" . "volumeName" "process-manager-tomcat-logs" "tomcatLogs" .Values.processManager.tomcatLogs "valuesPath" "processManager.tomcatLogs") | nindent 8 }}
 {{- include "kramerius.tomcatLogsVolumeClaimTemplates" (dict "root" . "volumeName" "process-manager-tomcat-logs" "tomcatLogs" .Values.processManager.tomcatLogs) | nindent 2 }}

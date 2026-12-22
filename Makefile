@@ -38,8 +38,9 @@ lint: ## helm lint against every values profile
 			-f $(CHART_ROOT)ci/values.ci.yaml || exit 1; \
 	done
 
-render-check: ## Render every profile x networking mode and parse the YAML
+render-check: ## Render every profile x networking mode and parse the YAML, plus targeted render cases
 	$(CHART_ROOT)ci/render-matrix.sh
+	$(CHART_ROOT)ci/render-cases.sh
 
 negative-check: ## Renders that must fail with the intended message
 	$(CHART_ROOT)ci/negative-cases.sh

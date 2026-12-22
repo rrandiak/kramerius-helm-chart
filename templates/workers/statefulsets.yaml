@@ -4,6 +4,10 @@
 {{- $root := $ }}
 {{- $affinityType := ($group.affinity | default dict).type | default "soft" }}
 {{- $workersDefaults := ($root.Values.workersDefaults | default dict) }}
+{{- $tomcatLogs := $group.tomcatLogs | default ($workersDefaults.tomcatLogs | default dict) }}
+{{- $tomcatLogsPath := ternary (printf "workerGroups[%s].tomcatLogs" $group.name) "workersDefaults.tomcatLogs" (hasKey $group "tomcatLogs") }}
+{{- $processLogs := $group.processLogs | default ($workersDefaults.processLogs | default dict) }}
+{{- $processLogsPath := ternary (printf "workerGroups[%s].processLogs" $group.name) "workersDefaults.processLogs" (hasKey $group "processLogs") }}
 {{- $defaultImg := ($workersDefaults.image | default dict) }}
 {{- $groupImg := $group.image | default dict }}
 {{- $defaultPS := $defaultImg.pullSecret | default "" | trim }}
@@ -148,6 +152,7 @@ spec:
             - mountPath: /usr/local/tomcat/logs
               name: worker-tomcat-logs
               readOnly: false
+              {{- with include "kramerius.tomcatLogsSubPath" $tomcatLogs | trim }}{{ . | nindent 14 }}{{ end }}
             - mountPath: /root/.processplatform
               name: worker-process-logs
               readOnly: false
@@ -188,8 +193,8 @@ spec:
 {{- end }}
 {{- include "kramerius.importStorageVolumes" (dict "root" $root) | nindent 8 }}
 {{- include "kramerius.mediaStorageVolumes" (dict "root" $root) | nindent 8 }}
-{{- include "kramerius.tomcatLogsNfsVolume" (dict "root" $root "volumeName" "worker-tomcat-logs" "tomcatLogs" ($group.tomcatLogs | default ($workersDefaults.tomcatLogs | default dict))) | nindent 8 }}
-{{- include "kramerius.tomcatLogsNfsVolume" (dict "root" $root "volumeName" "worker-process-logs" "tomcatLogs" ($group.processLogs | default ($workersDefaults.processLogs | default dict))) | nindent 8 }}
+{{- include "kramerius.tomcatLogsVolume" (dict "root" $root "volumeName" "worker-tomcat-logs" "tomcatLogs" $tomcatLogs "valuesPath" $tomcatLogsPath) | nindent 8 }}
+{{- include "kramerius.tomcatLogsVolume" (dict "root" $root "volumeName" "worker-process-logs" "tomcatLogs" $processLogs "valuesPath" $processLogsPath) | nindent 8 }}
 {{- with (include "kramerius.workers.extraVolumes" (dict "root" $root "group" $group) | trim) }}{{ . | nindent 8 }}{{ end }}
-{{- include "kramerius.workerVolumeClaimTemplates" (dict "root" $root "tomcatLogs" ($group.tomcatLogs | default ($workersDefaults.tomcatLogs | default dict)) "processLogs" ($group.processLogs | default ($workersDefaults.processLogs | default dict))) | nindent 2 }}
+{{- include "kramerius.workerVolumeClaimTemplates" (dict "root" $root "tomcatLogs" $tomcatLogs "processLogs" $processLogs) | nindent 2 }}
 {{- end }}

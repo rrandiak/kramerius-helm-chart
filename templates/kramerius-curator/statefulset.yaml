@@ -120,6 +120,7 @@ spec:
             - mountPath: /usr/local/tomcat/logs
               name: kramerius-curator-tomcat-logs
               readOnly: false
+              {{- with include "kramerius.tomcatLogsSubPath" .Values.krameriusCurator.tomcatLogs | trim }}{{ . | nindent 14 }}{{ end }}
             {{- if eq (include "kramerius.akubra.enabled" .) "true" }}
             - mountPath: /data/akubra/objectStore
               name: akubra-objectstore
@@ -159,5 +160,5 @@ spec:
 {{- end }}
 {{- include "kramerius.importStorageVolumes" (dict "root" .) | nindent 8 }}
 {{- if $curExtraMounts }}{{- include "kramerius.extraMounts.volumes" (dict "root" . "mounts" $curExtraMounts) | nindent 8 }}{{- end }}
-{{- include "kramerius.tomcatLogsNfsVolume" (dict "root" . "volumeName" "kramerius-curator-tomcat-logs" "tomcatLogs" .Values.krameriusCurator.tomcatLogs) | nindent 8 }}
+{{- include "kramerius.tomcatLogsVolume" (dict "root" . "volumeName" "kramerius-curator-tomcat-logs" "tomcatLogs" .Values.krameriusCurator.tomcatLogs "valuesPath" "krameriusCurator.tomcatLogs") | nindent 8 }}
 {{- include "kramerius.tomcatLogsVolumeClaimTemplates" (dict "root" . "volumeName" "kramerius-curator-tomcat-logs" "tomcatLogs" .Values.krameriusCurator.tomcatLogs) | nindent 2 }}

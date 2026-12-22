@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Renders value combinations no profile exercises and asserts on the resulting
+# structure. Each case is a regression a profile render alone would not catch.
+set -euo pipefail
+
+readonly CHART_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+readonly STANDARD=(-f "$CHART_ROOT/values.standard.yaml" -f "$CHART_ROOT/ci/values.ci.yaml")
+readonly WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+failed=0
+
+# check_render <case> <helm args...>: render, reject dangling mounts, then run
+# the named assertion block in the Python below against the manifest.
+check_render() {
+  local case="$1"
+  shift
+  local manifest="$WORK/$case.yaml"
+
+  if ! helm template kramerius "$CHART_ROOT" "$@" >"$manifest" 2>"$manifest.err"; then
+    echo "FAIL $case: helm template failed: $(head -c 400 "$manifest.err")"
+    failed=1
+    return
+  fi
+
+  if ! python3 "$CHART_ROOT/ci/manifests.py" mounts "$manifest"; then
+    echo "FAIL $case: dangling volumeMount"
+    failed=1
+    return
+  fi
+
+  if ! python3 - "$case" "$manifest" <<'PY'; then
+import sys
+import yaml
+
+case, manifest = sys.argv[1], sys.argv[2]
+docs = [d for d in yaml.safe_load_all(open(manifest)) if d]
+
+
+def find(kind, name):
+    return next((d for d in docs if d.get("kind") == kind and d["metadata"]["name"] == name), None)
+
+
+def log_volume(workload, volume_name, mount_path):
+    pod = workload["spec"]["template"]["spec"]
+    volume = next(v for v in pod["volumes"] if v["name"] == volume_name)
+    mount = next(
+        m for c in pod["containers"] for m in c.get("volumeMounts", []) if m["mountPath"] == mount_path
+    )
+    claims = [t["metadata"]["name"] for t in workload["spec"].get("volumeClaimTemplates") or []]
+    return volume, mount, claims
+
+
+if case == "tomcat-logs-existing-claim":
+    shared = {
+        "kramerius-public": "kramerius-public-tomcat-logs",
+        "kramerius-curator": "kramerius-curator-tomcat-logs",
+        "process-manager": "process-manager-tomcat-logs",
+        "worker-curator": "worker-tomcat-logs",
+    }
+    for workload_name, volume_name in shared.items():
+        volume, mount, claims = log_volume(find("StatefulSet", workload_name), volume_name, "/usr/local/tomcat/logs")
+        assert volume["persistentVolumeClaim"]["claimName"] == "shared-logs", f"{workload_name}: wrong claim"
+        assert mount.get("subPathExpr") == "$(POD_NAME)", f"{workload_name}: replicas would share one log directory"
+        assert volume_name not in claims, f"{workload_name}: also renders a per-pod claim"
+
+    volume, mount, _ = log_volume(find("StatefulSet", "worker-curator"), "worker-process-logs", "/root/.processplatform")
+    assert volume["persistentVolumeClaim"]["claimName"] == "shared-process-logs", "worker process logs: wrong claim"
+    assert "subPathExpr" not in mount, "worker process logs already write per-pod subdirectories"
+else:
+    raise SystemExit(f"unknown case {case}")
+PY
+    echo "FAIL $case"
+    failed=1
+    return
+  fi
+
+  echo "ok   $case"
+}
+
+check_render tomcat-logs-existing-claim "${STANDARD[@]}" \
+  --set krameriusPublic.tomcatLogs.type=existingClaim \
+  --set krameriusPublic.tomcatLogs.existingClaim=shared-logs \
+  --set krameriusCurator.tomcatLogs.type=existingClaim \
+  --set krameriusCurator.tomcatLogs.existingClaim=shared-logs \
+  --set processManager.tomcatLogs.type=existingClaim \
+  --set processManager.tomcatLogs.existingClaim=shared-logs \
+  --set workersDefaults.tomcatLogs.type=existingClaim \
+  --set workersDefaults.tomcatLogs.existingClaim=shared-logs \
+  --set workersDefaults.processLogs.type=existingClaim \
+  --set workersDefaults.processLogs.existingClaim=shared-process-logs
+
+exit "$failed"

@@ -112,7 +112,8 @@ krameriusCurator:
   # Tomcat access and application log storage.
   # type: pvc          — chart creates a new PVC
   # type: nfs          — chart creates a PVC backed by a static NFS PV
-  # type: existingClaim — chart binds to a pre-existing PVC
+  # type: existingClaim — chart binds to a pre-existing PVC; each replica writes to a
+  #                       subdirectory named after its pod
   tomcatLogs:
     type: pvc
     # NFS server address (required when type: nfs).

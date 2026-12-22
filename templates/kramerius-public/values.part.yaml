@@ -144,7 +144,8 @@ krameriusPublic:
 
   # Tomcat access and application log storage.
   # type: pvc           — chart creates a new PVC
-  # type: existingClaim — chart binds to a pre-existing PVC
+  # type: existingClaim — chart binds to a pre-existing PVC; each replica writes to a
+  #                       subdirectory named after its pod
   tomcatLogs:
     type: pvc
     # Name of a pre-existing PVC (required when type: existingClaim).

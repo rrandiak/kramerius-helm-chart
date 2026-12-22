@@ -142,5 +142,11 @@ expect_failure "a header name nginx cannot turn into a variable" \
 expect_failure "anonymization cannot clear the detector window" \
   "observability.clickhouse.anonymizeAfterDays must be 0 or at least 1" \
   "${MAXIMAL[@]}" --set observability.clickhouse.anonymizeAfterDays=0.5
+expect_failure "a shared log claim without its name" \
+  "krameriusPublic.tomcatLogs.existingClaim is required when type is existingClaim" \
+  "${MINIMAL[@]}" --set krameriusPublic.tomcatLogs.type=existingClaim
+expect_failure "a log storage type the chart does not render" \
+  'workersDefaults.processLogs.type must be pvc, nfs or existingClaim, got "hostPath"' \
+  "${MINIMAL[@]}" --set workersDefaults.processLogs.type=hostPath
 
 exit "$failed"

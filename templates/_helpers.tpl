@@ -56,15 +56,45 @@ Shared storage PVC/NFS fragments and Tomcat log volumes.
 {{- end }}
 {{- end }}
 
-{{- define "kramerius.tomcatLogsNfsVolume" -}}
+{{/*
+Pod volume for a log directory. type pvc renders nothing here: its claim comes
+from volumeClaimTemplates. Rejects the types the chart cannot mount, so a typo
+fails the render instead of producing a pod that mounts a missing volume.
+Usage: include "kramerius.tomcatLogsVolume" (dict "root" $ "volumeName" <name> "tomcatLogs" <config> "valuesPath" <path>)
+*/}}
+{{- define "kramerius.tomcatLogsVolume" -}}
 {{- $root := .root }}
 {{- $volName := .volumeName }}
 {{- $tl := .tomcatLogs }}
-{{- if and $tl (eq $tl.type "nfs") }}
+{{- $path := .valuesPath }}
+{{- if $tl }}
+{{- if not (has $tl.type (list "pvc" "nfs" "existingClaim")) }}
+{{- fail (printf "%s.type must be pvc, nfs or existingClaim, got %q" $path ($tl.type | toString)) }}
+{{- end }}
+{{- if eq $tl.type "nfs" }}
 - name: {{ $volName }}
   nfs:
     server: {{ default $root.Values.storages.defaultNfsServer $tl.nfsServer | quote }}
     path: {{ $tl.nfsPath | quote }}
+{{- else if eq $tl.type "existingClaim" }}
+{{- if not $tl.existingClaim }}
+{{- fail (printf "%s.existingClaim is required when type is existingClaim" $path) }}
+{{- end }}
+- name: {{ $volName }}
+  persistentVolumeClaim:
+    claimName: {{ $tl.existingClaim | quote }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/*
+A shared existing claim is one directory for every replica; a per-pod subPath
+keeps their catalina.out and access logs apart. Requires POD_NAME in the
+container env (kramerius.tomcatLogsPodNameEnv).
+*/}}
+{{- define "kramerius.tomcatLogsSubPath" -}}
+{{- if and . (eq .type "existingClaim") }}
+subPathExpr: $(POD_NAME)
 {{- end }}
 {{- end }}
 

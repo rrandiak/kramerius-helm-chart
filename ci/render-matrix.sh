@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Renders every values profile in both networking modes and checks each result
-# parses as YAML and keeps credentials inside Secrets. A template can render text that `helm template` accepts but
+# parses as YAML, keeps credentials inside Secrets and mounts only volumes its pods define. A template can render text that `helm template` accepts but
 # the API server rejects; parsing here catches that before `helm install` does.
 # Rendered manifests are kept in RENDER_DIR for the config checks that follow.
 set -euo pipefail
@@ -33,6 +33,12 @@ for profile in "${PROFILES[@]}"; do
 
     if ! python3 "$CHART_ROOT/ci/manifests.py" leaks "$out" ci-secret-placeholder; then
       echo "FAIL leak   $profile/$mode"
+      failed=1
+      continue
+    fi
+
+    if ! python3 "$CHART_ROOT/ci/manifests.py" mounts "$out"; then
+      echo "FAIL mounts $profile/$mode"
       failed=1
       continue
     fi
