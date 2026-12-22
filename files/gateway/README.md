@@ -9,7 +9,7 @@ Source artefacts for the Kramerius **edge gateway** (OpenResty/Lua) and the **ma
 | Half | Role | Pod |
 |------|------|-----|
 | **OpenResty / Lua** | Enforce bans, rate limits and download quotas, route to Kramerius Public/Curator on the API host, emit structured access logs. | `gateway-openresty` |
-| **Management client** (legacy) | Web UI + optional Slack slash commands for the `gw:state` policy in Redis. Off by default; the rollback path for the policy store, planned for removal in 2.0.0. | `gateway-management-client` |
+| **Management client** (legacy) | Web UI + optional Slack slash commands for the `gw:state` policy in Redis. Off by default; the rollback path for the policy store, planned for removal in 1.5.0. | `gateway-management-client` |
 
 The policy store that replaces the management client lives in [`policy/`](policy/README.md)
 (`gwctl`, `gateway-policy-service`).

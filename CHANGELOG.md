@@ -18,7 +18,7 @@ All notable changes to this chart are documented here. This project follows
 - Added opt-in NetworkPolicies for data stores and MCP servers (`networkPolicies.enabled`).
 - Added CPU-based public application autoscaling with readiness gating and disruption protection (`krameriusPublic.autoscaling.enabled`).
 - Added per-pod GeoIP downloads, gateway HTTP probes, and node failure tolerations (`observability.enabled`, `gateway.nodeFailureTolerationSeconds`).
-- Added a PostgreSQL policy store, snapshot publisher, `gwctl`, and Slack policy service (`gateway.policyStore.enabled`, `gateway.policyStore.database.provision`). The legacy management client stays available, off by default, as the rollback path and is planned for removal in 2.0.0 (`gateway.managementClient.enabled`).
+- Added a PostgreSQL policy store, snapshot publisher, `gwctl`, and Slack policy service (`gateway.policyStore.enabled`, `gateway.policyStore.database.provision`). The legacy management client stays available, off by default, as the rollback path and is planned for removal in 1.5.0 (`gateway.managementClient.enabled`).
 - Added automatic temporary bans from detection decisions, with dry-run mode and an enforcement switch (`gateway.autoBan.enabled`, `gateway.autoBan.mode`).
 - Added multi-replica gateways with bounded GCRA peer synchronization (`gateway.replicas`).
 - Added kramerius-agents: the public MCP server over the Kramerius client API and the agent documents (`/llms.txt`, `/agents/…`), served through the gateway (`agents.enabled`, `agents.mcp.enabled`).

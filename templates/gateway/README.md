@@ -31,7 +31,7 @@ publisher is down it keeps enforcing the policy it last loaded; before the first
 lets traffic through.
 
 The management client is **legacy**: it stays in 1.4.0 as the rollback path for the
-policy store and is planned for removal in 2.0.0. `gateway.managementClient.enabled` and
+policy store and is planned for removal in 1.5.0. `gateway.managementClient.enabled` and
 `gateway.policyStore.enabled` cannot both be true.
 
 ## Access control model

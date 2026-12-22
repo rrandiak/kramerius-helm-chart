@@ -276,7 +276,7 @@ flowchart TD
 
 The Gateway is the single HTTP entry point for the cluster. OpenResty (nginx + LuaJIT) routes requests based on the curator path prefix: requests matching the prefix go to the Kramerius Curator backend; all other requests go to Kramerius Public, and `/mcp` to kramerius-agents when enabled. Within a backend, rendezvous hashing on the client IP keeps each client on one pod. Profiles, rules, bans and the allowlist are runtime policy read from Redis.
 
-Policy has two possible sources. By default the **legacy management client**, a separate Deployment with a web UI and an optional Slack command, writes `gw:state`; it is off by default, kept as the rollback path, and planned for removal in 2.0.0. With `gateway.policyStore.enabled`, policy lives in PostgreSQL, is edited with `gwctl`, Slack and auto-ban, and `gateway-policy-service` publishes it as `gw:snapshot`. The two cannot run together.
+Policy has two possible sources. By default the **legacy management client**, a separate Deployment with a web UI and an optional Slack command, writes `gw:state`; it is off by default, kept as the rollback path, and planned for removal in 1.5.0. With `gateway.policyStore.enabled`, policy lives in PostgreSQL, is edited with `gwctl`, Slack and auto-ban, and `gateway-policy-service` publishes it as `gw:snapshot`. The two cannot run together.
 
 Authentication for internal services (process-manager, the management client, hyperdx, mcp-clickhouse) is handled at the Ingress/Gateway API layer via annotations — add auth-url/auth-signin or equivalent annotations directly in each backend's `annotations` map.
 

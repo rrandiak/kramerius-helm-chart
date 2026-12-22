@@ -264,7 +264,7 @@ gateway:
 
   # Legacy management client: web UI (no auth of its own; protect networking.gatewayManager
   # with ingress annotations) and Slack command for gw:state. Kept as the rollback path for
-  # policyStore; planned for removal in 2.0.0. The app comes from ConfigMaps; dependencies
+  # policyStore; planned for removal in 1.5.0. The app comes from ConfigMaps; dependencies
   # are installed with pip at startup.
   managementClient:
     enabled: false
