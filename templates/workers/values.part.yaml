@@ -16,7 +16,7 @@ workersDefaults:
   # Default image used by all worker groups that do not specify their own image block.
   image:
     repository: ceskaexpedice/curator-worker
-    tag: "7.2.0"
+    tag: "7.2.5"
     pullPolicy: Always
     # Optional imagePullSecret for default worker image. Merged with per-group
     # image.pullSecret on the pod when both are set (duplicate names omitted).
@@ -112,7 +112,7 @@ workerGroups:
     # Image override for this group. Remove to use workersDefaults.image.
     # image:
     #   repository: ceskaexpedice/curator-worker
-    #   tag: "7.2.0"
+    #   tag: "7.2.5"
     #   pullPolicy: Always
     #   pullSecret: ""
 
@@ -206,7 +206,7 @@ workerGroups:
   #   replicas: 2
   #   image:
   #     repository: ceskaexpedice/curator-worker
-  #     tag: "7.2.0"
+  #     tag: "7.2.5"
   #     pullPolicy: Always
   #   # Accept only import-related process types on this group.
   #   profilesSubset: "import,new_indexer_index_object"

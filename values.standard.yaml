@@ -54,7 +54,7 @@ krameriusPublic:
   replicas: 1
   image:
     repository: ceskaexpedice/kramerius
-    tag: "7.2.0"
+    tag: "7.2.5"
 
 # ---------------------------------------------------------------------------
 # Kramerius Curator
@@ -63,7 +63,7 @@ krameriusCurator:
   replicas: 1
   image:
     repository: ceskaexpedice/kramerius
-    tag: "7.2.0"
+    tag: "7.2.5"
 
 # ---------------------------------------------------------------------------
 # Process Manager
@@ -81,7 +81,7 @@ processManager:
 workersDefaults:
   image:
     repository: ceskaexpedice/curator-worker
-    tag: "7.2.0"
+    tag: "7.2.5"
 
 workerGroups:
   - name: curator

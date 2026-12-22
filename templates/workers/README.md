@@ -102,7 +102,7 @@ workerGroups:
     replicas: 2
     image:
       repository: ceskaexpedice/curator-worker
-      tag: "7.2.0"
+      tag: "7.2.5"
       pullPolicy: Always
 ```
 
@@ -195,7 +195,7 @@ workerGroups:
     replicas: 1
     image:
       repository: ceskaexpedice/public-worker
-      tag: "7.2.0"
+      tag: "7.2.5"
     extraMounts:
       - name: dochub-permanent                       # volume name: extra-dochub-permanent
         mountPath: /root/.kramerius4/docs/permanent

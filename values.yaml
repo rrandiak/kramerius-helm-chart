@@ -427,7 +427,7 @@ krameriusPublic:
   shadowEnv: {}
   image:
     repository: ceskaexpedice/kramerius
-    tag: "7.2.0"
+    tag: "7.2.5"
     pullPolicy: Always
     pullSecret: ""
   env:
@@ -498,7 +498,7 @@ krameriusCurator:
   shadowEnv: {}
   image:
     repository: ceskaexpedice/kramerius
-    tag: "7.2.0"
+    tag: "7.2.5"
     pullPolicy: Always
     pullSecret: ""
   env:
@@ -596,7 +596,7 @@ processManager:
 workersDefaults:
   image:
     repository: ceskaexpedice/curator-worker
-    tag: "7.2.0"
+    tag: "7.2.5"
     pullPolicy: Always
     pullSecret: ""
 
@@ -706,7 +706,7 @@ workerGroups:
       type: soft   # "hard" (required) or "soft" (preferred) pod anti-affinity; soft by default for workers
     # image:
     #   repository: ceskaexpedice/curator-worker
-    #   tag: "7.2.0"
+    #   tag: "7.2.5"
     # profilesSubset: "import,new_indexer_index_object"
     workerLoopSleepSecs: 10
     workerLoopPrintSecs: 30

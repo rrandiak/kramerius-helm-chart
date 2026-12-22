@@ -265,7 +265,7 @@ krameriusPublic:
     allowHardAffinity: true
   image:
     repository: ceskaexpedice/kramerius
-    tag: "7.2.0"
+    tag: "7.2.5"
     pullPolicy: Always
   catalinaOptsMemory: "-Xms4g -Xmx8g"
   env:
@@ -310,7 +310,7 @@ krameriusCurator:
   replicas: 1
   image:
     repository: ceskaexpedice/kramerius
-    tag: "7.2.0"
+    tag: "7.2.5"
     pullPolicy: Always
   catalinaOptsMemory: "-Xms4g -Xmx8g"
   env:
@@ -397,7 +397,7 @@ processManager:
 workersDefaults:
   image:
     repository: ceskaexpedice/curator-worker
-    tag: "7.2.0"
+    tag: "7.2.5"
     pullPolicy: Always
   tomcatLogs:
     type: pvc
@@ -451,7 +451,7 @@ workerGroups:
     replicas: 4
     image:
       repository: ceskaexpedice/curator-worker
-      tag: "7.2.0"
+      tag: "7.2.5"
       pullPolicy: Always
     profilesSubset: "import,new_indexer_index_object"
     catalinaOptsMemory: "-Xms1G -Xmx4G"

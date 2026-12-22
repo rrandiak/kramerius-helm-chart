@@ -112,7 +112,7 @@ Pod anti-affinity on `kubernetes.io/hostname` is always rendered and controlled 
 krameriusCurator:
   image:
     repository: ceskaexpedice/kramerius
-    tag: "7.2.0"
+    tag: "7.2.5"
     pullPolicy: Always
 ```
 

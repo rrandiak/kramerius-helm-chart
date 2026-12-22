@@ -36,6 +36,7 @@ All notable changes to this chart are documented here. This project follows
 - Worker groups inherit resource defaults unless overridden (`workersDefaults.resources`).
 - The gateway Redis writes an append-only file, so an unclean stop no longer loses up to 15 minutes of `gw:state` (no value; existing RDB data is kept).
 - kramerius-public and kramerius-curator get readiness probes by default (`krameriusPublic.readinessProbe`, `krameriusCurator.readinessProbe`); `TOMCAT_PASSWORD` is required.
+- Kramerius images default to 7.2.5 (`appVersion`): kramerius, curator-worker, cdk-worker and public-worker. Process-manager 1.5.3 carries the matching process-platform fixes.
 - Default images are pinned to exact versions, so every node runs the same build: OpenResty `1.27.1.2-13-alpine`, Redis `7.4.12-alpine`, Python `3.12.16-slim`, process-manager `1.5.3`, HyperDX `2.49.0`, MongoDB `7.0.50`, PostgreSQL `16.16` (`*.image.tag`, `databases.pg.version`).
 
 ### Fixed
@@ -78,6 +79,12 @@ Redis state or the PostgreSQL policy store rather than carrying these ignored ke
 The ClickHouse maintenance Job adds columns to existing tables. The migration is additive;
 existing rows remain queryable. Worker resource requests and limits now apply by default
 through `workersDefaults.resources`, unless a group overrides them.
+
+Kramerius moves from 7.2.0 to 7.2.5. 7.2.2 adds the `containsLicenses` field to
+collections, which needs every collection reindexed. 7.2.4 can connect Keycloak to the
+Kramerius core for user administration; that is opt-in and needs a Keycloak service account
+and user events enabled. Release notes:
+https://github.com/ceskaexpedice/kramerius/releases
 
 ### Manual policy-store migration (one-way)
 
