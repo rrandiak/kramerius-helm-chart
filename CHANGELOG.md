@@ -3,6 +3,29 @@
 All notable changes to this chart are documented here. This project follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.4.3] - Unreleased
+
+### Added
+
+- Added the `foreign-fleet` detector and an optional fingerprint ban trigger for it: one header fingerprint from hundreds of addresses an hour with no local presence (no cookies, no local address or browser language) and spread over many documents. On MZK it matched only crawlers, among them a headless Chrome on US residential proxies carrying about 30 % of all traffic. Self-declared and DNS-verified crawlers are skipped (`observability.detection.detectors.foreignFleet`, `gateway.autoBan.triggers.fleet.enabled`).
+- Throttle decisions can carry their own rate (`rate_per_minute`), stored in the policy database and published in the snapshot; without one the gateway uses `gateway.autoBan.throttle` as before.
+- Documented a dedicated rate-limit profile for Kramerius CDK: anonymous CDK readers carry no reader IP and share the CDK server's identity, so a crawl of the CDK site reaches Kramerius as CDK traffic (gateway README, "CDK reader IPs").
+
+### Changed
+
+- `header-cohort` and the cohort auto-ban trigger fire only when few of the cohort's IPs browse: a browser on the Kramerius client splits into several narrow fingerprints and matched before (`observability.detection.detectors.headerCohort.maxBrowsingPct`, `browseMinEndpoints`).
+- `forged-ua` skips addresses that `fake-crawler` verified: Googlebot and Bingbot send Chrome-like UAs without client hints.
+
+### Fixed
+
+- `fake-crawler` called every Googlebot and Bingbot claim unverified: BusyBox `nslookup -type=PTR <ip>` does not reverse a bare address. The detector now asks for the `in-addr.arpa` / `ip6.arpa` name.
+- ClickHouse and the OTel collector restarted on every chart release: their config checksums included the chart version label. They hash only the ConfigMap data now.
+- An automatic CIDR throttle answered 403 instead of throttling.
+
+### Upgrade notes
+
+The policy image changes: build and push `kramerius-gateway-policy:1.4.3` (`make policy-release REGISTRY=…`) and set `gateway.image.policy.tag` to it (or leave it empty for the chart version). The policy service adds the nullable `bans.rate_per_minute` column at start; 1.4.2 and 1.4.3 components work on the same database in either order. `fake-crawler` may keep firing for up to 24 hours on addresses cached as `nxdomain` by the old lookup; clear them with `ALTER TABLE default.crawler_verifications DELETE WHERE ptr = 'nxdomain'`. Run `gateway.autoBan.triggers.fleet` in `dryrun` first and review `default.gw_decisions`.
+
 ## [1.4.2] - 2026-12-23
 
 ### Fixed
