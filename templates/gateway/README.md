@@ -505,6 +505,25 @@ Readers who come through Kramerius CDK all connect from the CDK server, so witho
 - **What uses it.** Ban check, profile matching, the rate key and the download key. Backend pinning (session affinity) still uses the connecting address.
 - **CDK's own traffic.** Harvest and indexing requests carry no reader IP and keep the CDK server's identity, normally the internal profile.
 - **IPv6 readers** are counted per address, but CIDR matching in bans and profile IPs (`ip_in_cidrs`) covers IPv4 only, so an IPv6 reader matches no CIDR ban or IP profile.
+- **Capacity.** Anonymous CDK readers carry no reader IP (Kramerius sends `CDK-TOKEN-PARAMETERS` only for logged-in readers), so all of them share the CDK server's identity, and a crawl of the CDK site arrives as CDK traffic. A CDK passes a 429 through to its reader for that request; it does not reharvest or delete anything. Give the CDK its own profile and rule in the policy, so a surge through it is limited instead of competing with every other internal client in the "Internal Network" bucket (a profile matches only when all its conditions do; the rate key is the profile name):
+
+  ```yaml
+  # gwctl export > policy.yaml, add these, then gwctl diff -f policy.yaml && gwctl apply -f policy.yaml
+  profiles:
+    - name: CDK                          # before the profile covering the CDK addresses
+      ip: 10.0.0.0/8
+      headers: {User-Agent: CDK/1.0}
+  rules:
+    - name: CDK                          # before the Default rules
+      profile_refs: [CDK]
+      endpoints: []
+      rl_window: 60
+      rl_peak: 3000                      # MZK, December 2026: normal days peak below 2,700
+      rl_off: 3000
+      dl_window: 60
+      dl_peak: 1073741824
+      dl_off: 5368709120
+  ```
 - **Logs.** Every access-log row has `rl_client`: the address used for rate limiting. It is empty for rows that skip rate limiting (internal sub-requests, config not loaded yet). In ClickHouse, CDK readers are rows where `rl_client != remote_addr`.
 
 On upgrade, the `clickhouse-maintenance` hook adds the `rl_client` column to existing tables (`ADD COLUMN IF NOT EXISTS`); no manual step is needed.
