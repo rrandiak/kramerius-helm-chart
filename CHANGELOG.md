@@ -3,6 +3,16 @@
 All notable changes to this chart are documented here. This project follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.4.4] - Unreleased
+
+### Fixed
+
+- Auto-ban in `enforce` mode never banned anything: the escalation step counts earlier `source=auto` rows, but a first occurrence (ladder step 0, record only) wrote none, so every detection stayed a first occurrence. The record is now stored as an already expired `source=auto` row (audit action `ban.record`); it never reaches the snapshot, and the next detection takes the first enforcing step of `gateway.autoBan.ladder` (`gateway.autoBan.mode`).
+
+### Upgrade notes
+
+The fix is in the policy image: build and push `kramerius-gateway-policy:1.4.4` (`make policy-release REGISTRY=…`) and set `gateway.image.policy.tag` to it (or leave it empty for the chart version). No schema change. Dry run is unchanged and still shows every decision at step 0; with `enforce`, a target detected in two consecutive runs gets its first ban (1 h with the default ladder) about five minutes after the first detection.
+
 ## [1.4.3] - 2026-12-23
 
 ### Added
