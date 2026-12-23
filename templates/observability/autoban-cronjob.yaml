@@ -80,6 +80,10 @@ spec:
             app.kubernetes.io/component: gateway-policy
         spec:
           restartPolicy: Never
+          {{- if $image.pullSecret }}
+          imagePullSecrets:
+            - name: {{ $image.pullSecret | quote }}
+          {{- end }}
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532

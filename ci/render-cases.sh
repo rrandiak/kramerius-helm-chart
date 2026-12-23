@@ -108,6 +108,10 @@ elif case in ("gateway-autoban-role-provisioned", "gateway-autoban-role-enabled"
         assert login["stringData"]["username"] == "gateway_autoban", "CNPG rejects a mismatched username"
         app = find("Secret", "gateway-autoban")["stringData"]["password"]
         assert login["stringData"]["password"] == app, "CNPG and the CronJob must use one password"
+        # The policy image is usually private; the CronJob pulls it on any node.
+        pod = find("CronJob", "autoban")["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+        assert pod.get("imagePullSecrets") == [{"name": "registry-pull-secret"}], \
+            "autoban must pull the policy image with gateway.image.policy.pullSecret"
 else:
     raise SystemExit(f"unknown case {case}")
 PY

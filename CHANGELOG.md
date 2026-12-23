@@ -21,6 +21,7 @@ All notable changes to this chart are documented here. This project follows
 - `fake-crawler` called every Googlebot and Bingbot claim unverified: BusyBox `nslookup -type=PTR <ip>` does not reverse a bare address. The detector now asks for the `in-addr.arpa` / `ip6.arpa` name.
 - ClickHouse and the OTel collector restarted on every chart release: their config checksums included the chart version label. They hash only the ConfigMap data now.
 - An automatic CIDR throttle answered 403 instead of throttling.
+- The `autoban` CronJob did not use `gateway.image.policy.pullSecret`, so with a private policy image its pods could not pull it on nodes without a cached copy (`gateway.autoBan.enabled`).
 
 ### Upgrade notes
 
