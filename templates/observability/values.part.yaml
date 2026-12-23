@@ -308,6 +308,23 @@ observability:
         # client splits into several narrow fingerprints; a narrow bot reaches nothing else.
         maxBrowsingPct: 20
         browseMinEndpoints: 4
+      # One fingerprint from many addresses with no local presence: no cookies, no address in
+      # a local country, no local browser language, spread over many documents. Self-declared
+      # and DNS-verified crawlers are skipped. Feeds gateway.autoBan.triggers.fleet.
+      foreignFleet:
+        enabled: true
+        # Minimum distinct source addresses sharing one fingerprint in the hour.
+        minIps: 300
+        # Maximum percent of requests with any cookie.
+        maxCookiePct: 1
+        # Maximum percent of addresses in localCountries, and of requests whose
+        # Accept-Language lists one of localLanguages.
+        maxLocalPct: 1
+        localCountries: [CZ, SK]
+        localLanguages: [cs, sk]
+        # Minimum distinct documents per address; a link shared abroad brings many
+        # addresses to few documents.
+        minDocSpread: 0.5
       # A Chromium-family UA without the client hints modern browsers send.
       forgedUa:
         enabled: true

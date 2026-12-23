@@ -36,6 +36,9 @@
 {{- if and ((($ab.triggers | default dict).cohort | default dict).enabled | default false) (not (((.Values.observability.detection.detectors | default dict).headerCohort | default dict).enabled | default false)) }}
 {{- fail "gateway.autoBan.triggers.cohort.enabled requires observability.detection.detectors.headerCohort.enabled" }}
 {{- end }}
+{{- if and ((($ab.triggers | default dict).fleet | default dict).enabled | default false) (not (((.Values.observability.detection.detectors | default dict).foreignFleet | default dict).enabled | default false)) }}
+{{- fail "gateway.autoBan.triggers.fleet.enabled requires observability.detection.detectors.foreignFleet.enabled" }}
+{{- end }}
 {{- if lt (int ($ab.trigger.windowMinutes | default 5)) 1 }}
 {{- fail "gateway.autoBan.trigger.windowMinutes must be at least 1" }}
 {{- end }}
@@ -50,6 +53,7 @@
 {{- $d := .Values.observability.detection -}}
 {{- $c := .Values.observability.clickhouse -}}
 {{- $hc := (($d.detectors | default dict).headerCohort | default dict) -}}
+{{- $ff := (($d.detectors | default dict).foreignFleet | default dict) -}}
 {{- $schedule := $ab.schedule | default "*/5 * * * *" -}}
 apiVersion: batch/v1
 kind: CronJob
@@ -150,6 +154,20 @@ spec:
                   value: {{ $hc.maxBrowsingPct | default 20 | toString | quote }}
                 - name: COHORT_BROWSE_MIN_ENDPOINTS
                   value: {{ $hc.browseMinEndpoints | default 4 | toString | quote }}
+                - name: FLEET_ENABLED
+                  value: {{ (((($ab.triggers | default dict).fleet | default dict).enabled) | default false) | toString | quote }}
+                - name: FLEET_MIN_IPS
+                  value: {{ $ff.minIps | default 300 | toString | quote }}
+                - name: FLEET_MAX_COOKIE_PCT
+                  value: {{ $ff.maxCookiePct | default 1 | toString | quote }}
+                - name: FLEET_MAX_LOCAL_PCT
+                  value: {{ $ff.maxLocalPct | default 1 | toString | quote }}
+                - name: FLEET_LOCAL_COUNTRIES
+                  value: {{ join "," ($ff.localCountries | default (list "CZ" "SK")) | quote }}
+                - name: FLEET_LOCAL_LANGUAGES
+                  value: {{ join "," ($ff.localLanguages | default (list "cs" "sk")) | quote }}
+                - name: FLEET_MIN_DOC_SPREAD
+                  value: {{ $ff.minDocSpread | default 0.5 | toString | quote }}
               volumeMounts:
                 - name: autoban
                   mountPath: /autoban

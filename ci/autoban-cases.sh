@@ -56,6 +56,7 @@ helm template autoban "$CHART_ROOT" -f "$CHART_ROOT/values.minimal.yaml" \
   --set gateway.autoBan.mode=dryrun --set gateway.autoBan.maxDecisionsPerRun=20 \
   --set gateway.autoBan.trigger.min429=2 --set gateway.autoBan.trigger.backoffRatio=0.8 \
   --set gateway.autoBan.trigger.windowMinutes=1 --set gateway.autoBan.trigger.sustainedWindows=3 \
+  --set gateway.autoBan.triggers.fleet.enabled=true \
   --set observability.enabled=true --set observability.detection.enabled=true \
   --set observability.detection.clickhousePassword="$DETECTOR_PASSWORD" \
   --set gateway.image.policy.repository="${POLICY_IMAGE%:*}" --set gateway.image.policy.tag="$SUFFIX" \
@@ -99,6 +100,7 @@ cp "$WORK/rendered/gateway-openresty-errors"/* "$WORK/errors/"
 printf 'autoban backend\n' >"$WORK/www/index.html"
 test -s "$WORK/autoban/autoban-run.py"
 test -s "$WORK/autoban/auto-ban.sql"
+test -s "$WORK/autoban/auto-ban-fleet.sql"
 test -s "$WORK/sql/clickhouse-maintenance.sh"
 test -s "$WORK/sql/init.sql"
 test -s "$WORK/sql/detector-access.sql"

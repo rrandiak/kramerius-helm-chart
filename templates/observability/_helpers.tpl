@@ -182,6 +182,32 @@ entry here; templates do not need a second list to drift out of sync.
     {{- fail "observability.detection.detectors.headerCohort.browseMinEndpoints must be greater than zero" -}}
   {{- end -}}
 {{- end -}}
+{{- $fleet := ($detectors.foreignFleet | default dict) -}}
+{{- if ($fleet.enabled | default false) -}}
+  {{- if le (int ($fleet.minIps | default 0)) 0 -}}
+    {{- fail "observability.detection.detectors.foreignFleet.minIps must be greater than zero" -}}
+  {{- end -}}
+  {{- range $key := list "maxCookiePct" "maxLocalPct" -}}
+    {{- $pct := float64 (index $fleet $key | default 0) -}}
+    {{- if or (lt $pct 0.0) (gt $pct 100.0) -}}
+      {{- fail (printf "observability.detection.detectors.foreignFleet.%s must be between 0 and 100" $key) -}}
+    {{- end -}}
+  {{- end -}}
+  {{- range $key := list "localCountries" "localLanguages" -}}
+    {{- $codes := index $fleet $key | default list -}}
+    {{- if or (not (kindIs "slice" $codes)) (eq (len $codes) 0) -}}
+      {{- fail (printf "observability.detection.detectors.foreignFleet.%s must be a non-empty list" $key) -}}
+    {{- end -}}
+    {{- range $code := $codes -}}
+      {{- if not (regexMatch "^[A-Za-z]{2,3}$" (toString $code)) -}}
+        {{- fail (printf "observability.detection.detectors.foreignFleet.%s entries must be 2-3 letter codes" $key) -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+  {{- if lt (float64 ($fleet.minDocSpread | default 0)) 0.0 -}}
+    {{- fail "observability.detection.detectors.foreignFleet.minDocSpread must not be negative" -}}
+  {{- end -}}
+{{- end -}}
 {{- $forged := ($detectors.forgedUa | default dict) -}}
 {{- if and ($forged.enabled | default false) (le (int ($forged.minRequests | default 0)) 0) -}}
   {{- fail "observability.detection.detectors.forgedUa.minRequests must be greater than zero" -}}
@@ -205,6 +231,7 @@ entry here; templates do not need a second list to drift out of sync.
   "upstreamSkew" (dict "file" "upstream-skew" "params" (dict "share_factor" "shareFactor" "queue_ms" "queueMs"))
   "stalledProcess" (dict "file" "stalled-process" "params" (dict "no_progress_minutes" "noProgressMinutes" "max_running_minutes" "maxRunningMinutes"))
   "headerCohort" (dict "file" "header-cohort" "params" (dict "min_ips" "minIps" "min_asns" "minAsns" "max_cookie_pct" "maxCookiePct" "max_endpoints" "maxEndpoints" "max_browsing_pct" "maxBrowsingPct" "browse_min_endpoints" "browseMinEndpoints"))
+  "foreignFleet" (dict "file" "foreign-fleet" "params" (dict "fleet_min_ips" "minIps" "fleet_max_cookie_pct" "maxCookiePct" "fleet_max_local_pct" "maxLocalPct" "fleet_local_countries" "localCountries" "fleet_local_languages" "localLanguages" "fleet_min_doc_spread" "minDocSpread"))
   "forgedUa" (dict "file" "forged-ua" "params" (dict "forged_ua_min_requests" "minRequests"))
   "fakeCrawler" (dict "file" "fake-crawler" "params" (dict "fake_crawler_min_requests" "minRequests"))
   | toJson -}}

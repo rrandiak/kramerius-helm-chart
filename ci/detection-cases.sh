@@ -17,6 +17,7 @@ readonly SLO_TARGET="0.9"
 readonly BURN_RATE="1"
 readonly WEBHOOK_IMAGE="python:3.13.2-alpine"
 readonly POSTGRES_IMAGE="postgres:16.16-alpine"
+readonly FLEET_PARAMS="--param_fleet_min_ips=300 --param_fleet_max_cookie_pct=1 --param_fleet_max_local_pct=1 --param_fleet_local_countries=CZ,SK --param_fleet_local_languages=cs,sk --param_fleet_min_doc_spread=0.5"
 readonly IMAGE="$(python3 - "$CHART_ROOT/values.yaml" <<'PY'
 import sys, yaml
 image = yaml.safe_load(open(sys.argv[1]))["observability"]["clickhouse"]["image"]
@@ -78,13 +79,15 @@ helm template autoban "$CHART_ROOT" \
   -f "$CHART_ROOT/values.maximal.yaml" -f "$CHART_ROOT/ci/values.ci.yaml" \
   --set gateway.managementClient.enabled=false --set gateway.policyStore.enabled=true \
   --set gateway.autoBan.enabled=true --set gateway.autoBan.password=ci-autoban \
+  --set gateway.autoBan.triggers.fleet.enabled=true \
   --set observability.detection.enabled=true --set observability.detection.clickhousePassword="$DETECTOR_PASSWORD" \
   >"$RUN_DIR/autoban-rendered.yaml"
-python3 - "$RUN_DIR/autoban-rendered.yaml" "$RUN_DIR/auto-ban.sql" <<'PY'
+python3 - "$RUN_DIR/autoban-rendered.yaml" "$RUN_DIR" <<'PY'
 import sys, yaml
 docs = [doc for doc in yaml.safe_load_all(open(sys.argv[1])) if doc]
 config = next(doc for doc in docs if doc.get("kind") == "ConfigMap" and doc["metadata"]["name"] == "autoban")
-open(sys.argv[2], "w").write(config["data"]["auto-ban.sql"])
+for name in ("auto-ban.sql", "auto-ban-fleet.sql"):
+    open(f"{sys.argv[2]}/{name}", "w").write(config["data"][name])
 PY
 helm template kramerius "$CHART_ROOT" \
   -f "$CHART_ROOT/values.maximal.yaml" -f "$CHART_ROOT/ci/values.ci.yaml" \
@@ -246,7 +249,7 @@ run_runner() {
     -e CH_HOST=localhost -e CLICKHOUSE_USER=detector \
     -e CLICKHOUSE_PASSWORD="$DETECTOR_PASSWORD" -e WEBHOOK_URL="$webhook" \
     -e DETECTOR_FILTER="$filter" \
-    -e DETECTOR_PARAMS="--param_slo_target=$SLO_TARGET --param_burn_rate_1h=$BURN_RATE --param_burn_rate_6h=$BURN_RATE --param_min_requests=1 --param_factor=2 --param_sustained_buckets=3 --param_week_over_week_pct=50 --param_min_calls=1 --param_lookback_days=14 --param_share_factor=1.5 --param_queue_ms=10 --param_sustained_minutes=1 --param_latency_factor=2 --param_no_progress_minutes=60 --param_max_running_minutes={\"default\":5,\"slow-import\":5,\"quick-check\":30,\"idle-reindex\":240} --param_min_ips=200 --param_min_asns=3 --param_max_cookie_pct=1 --param_max_endpoints=6 --param_max_browsing_pct=20 --param_browse_min_endpoints=4 --param_forged_ua_min_requests=20 --param_fake_crawler_min_requests=1" \
+    -e DETECTOR_PARAMS="--param_slo_target=$SLO_TARGET --param_burn_rate_1h=$BURN_RATE --param_burn_rate_6h=$BURN_RATE --param_min_requests=1 --param_factor=2 --param_sustained_buckets=3 --param_week_over_week_pct=50 --param_min_calls=1 --param_lookback_days=14 --param_share_factor=1.5 --param_queue_ms=10 --param_sustained_minutes=1 --param_latency_factor=2 --param_no_progress_minutes=60 --param_max_running_minutes={\"default\":5,\"slow-import\":5,\"quick-check\":30,\"idle-reindex\":240} --param_min_ips=200 --param_min_asns=3 --param_max_cookie_pct=1 --param_max_endpoints=6 --param_max_browsing_pct=20 --param_browse_min_endpoints=4 --param_forged_ua_min_requests=20 --param_fake_crawler_min_requests=1 $FLEET_PARAMS" \
     "$CONTAINER" sh /detectors/detection-run.sh
 }
 call_count() {
@@ -411,6 +414,25 @@ as_admin --query "INSERT INTO default.nginx_access_logs (timestamp, remote_addr,
 run_runner "" forged-ua >"$RUN_DIR/forged-ua.log"
 expect "forged Chrome fingerprint without client hints fires" 1 "$(as_admin --query "SELECT count() FROM default.detections FINAL WHERE detector='forged-ua' AND state='firing'")"
 expect "genuine Chromium headers stay below detector output" forged-positive "$(as_admin --query "SELECT entity FROM default.detections FINAL WHERE detector='forged-ua' AND state='firing'")"
+
+# Foreign fleets: 400 addresses, one request each, every one on its own document. Only the
+# fingerprint with no local presence fires; one local trait, a shared link, a declared or a
+# DNS-verified crawler keeps the others out. 203.0.113.7 is verified above.
+insert_fleet() {
+  local fp="$1" octet="$2" country="$3" language="$4" path="$5" ua_class="$6" addr="${7:-}"
+  as_admin --query "INSERT INTO default.nginx_access_logs (timestamp, remote_addr, country_code, http_accept_language, path, endpoint, hdr_fp, has_cookie, ua_class, http_user_agent) SELECT now64(3), ${addr:-concat('172.$octet.', toString(intDiv(number,256)), '.', toString(number % 256))}, $country, $language, $path, '/items', '$fp', false, '$ua_class', 'Mozilla/5.0 (X11; Linux x86_64) Chrome/159.0.0.0 Safari/537.36' FROM numbers(400)"
+}
+readonly OWN_DOC="concat('/search/api/client/v7.0/items/uuid:', toString(generateUUIDv4()), '/image/thumb')"
+insert_fleet fleet-foreign 20 "'US'" "'en-US,en;q=0.9'" "$OWN_DOC" browser
+insert_fleet fleet-local-ips 21 "if(number < 10, 'CZ', 'US')" "'en-US,en;q=0.9'" "$OWN_DOC" browser
+insert_fleet fleet-local-language 22 "'US'" "if(number < 20, 'en-US,en;q=0.9,cs;q=0.8', 'en-US')" "$OWN_DOC" browser
+insert_fleet fleet-shared-link 23 "'US'" "'en-US'" "'/search/api/client/v7.0/items/uuid:00000000-0000-0000-0000-000000000001/image'" browser
+insert_fleet fleet-declared-crawler 24 "'US'" "'en-US'" "$OWN_DOC" search-bot
+insert_fleet fleet-verified-crawler 25 "'US'" "'en-US'" "$OWN_DOC" browser "if(number = 0, '203.0.113.7', concat('172.25.', toString(intDiv(number,256)), '.', toString(number % 256)))"
+run_runner "" foreign-fleet >"$RUN_DIR/foreign-fleet.log"
+expect "foreign fleet fires only for the fingerprint without local presence" fleet-foreign "$(as_admin --query "SELECT arrayStringConcat(groupArray(entity), ',') FROM default.detections FINAL WHERE detector='foreign-fleet' AND state='firing'")"
+fleet_candidates="$(as_detector $FLEET_PARAMS --param_query="$(printf %s fleet-test | od -An -tx1 | tr -d " \n")" --query "$(cat "$RUN_DIR/auto-ban-fleet.sql")" --format=JSONEachRow)"
+expect "fleet trigger bans that fingerprint only" "fleet-foreign fp ban foreign-fleet" "$(printf '%s\n' "$fleet_candidates" | python3 -c 'import json,sys; rows=[json.loads(line) for line in sys.stdin if line.strip()]; print(" | ".join(" ".join((r["target"], r["target_type"], r["kind"], r["detector"])) for r in rows))')"
 
 as_admin --query "INSERT INTO default.crawler_verifications VALUES ('203.0.113.1','googlebot',true,'crawl.googlebot.com',now64(3)), ('198.51.100.2','googlebot',false,'spoof.example.net',now64(3)), ('192.0.2.3','bingbot',false,'',now64(3))"
 as_admin --query "INSERT INTO default.nginx_access_logs (timestamp, remote_addr, endpoint, ua_class, http_user_agent) VALUES (now64(3),'203.0.113.1','/search','search-bot','Googlebot/2.1'), (now64(3),'198.51.100.2','/search','search-bot','Googlebot/2.1'), (now64(3),'192.0.2.3','/search','search-bot','Bingbot/2.0')"

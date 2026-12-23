@@ -191,6 +191,9 @@ gateway:
     triggers:
       cohort:
         enabled: false
+      # Fingerprint bans for the foreign-fleet detector's matches.
+      fleet:
+        enabled: false
     throttle:
       maxRequests: 30
       windowSeconds: 60
@@ -1378,6 +1381,15 @@ observability:
         maxEndpoints: 6 # Maximum distinct endpoints in the hour.
         maxBrowsingPct: 20     # Maximum percent of its IPs that browse (see values.part.yaml).
         browseMinEndpoints: 4  # Distinct endpoints, across fingerprints, that count as browsing.
+      # Fingerprints from many addresses with no local presence (see values.part.yaml).
+      foreignFleet:
+        enabled: true            # Enables the foreign fleet detector.
+        minIps: 300              # Distinct addresses sharing a fingerprint in the hour.
+        maxCookiePct: 1          # Maximum share of requests with cookies, in percent.
+        maxLocalPct: 1           # Maximum share of local addresses and of local-language requests.
+        localCountries: [CZ, SK] # Country codes counted as local.
+        localLanguages: [cs, sk] # Accept-Language codes counted as local.
+        minDocSpread: 0.5        # Minimum distinct documents per address.
       # Chrome-family User-Agent without modern Chromium client hints.
       forgedUa:
         enabled: true      # Enables the forged Chromium User-Agent detector.

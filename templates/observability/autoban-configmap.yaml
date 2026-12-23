@@ -15,6 +15,10 @@ data:
   auto-ban-cohort.sql: |
 {{ .Files.Get "files/observability/detection/auto-ban-cohort.sql" | indent 4 }}
   {{- end }}
+  {{- if ((.Values.gateway.autoBan.triggers | default dict).fleet | default dict).enabled }}
+  auto-ban-fleet.sql: |
+{{ .Files.Get "files/observability/detection/auto-ban-fleet.sql" | indent 4 }}
+  {{- end }}
   autoban-run.py: |
 {{ .Files.Get "files/observability/autoban-run.py" | indent 4 }}
 {{- end }}

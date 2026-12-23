@@ -42,6 +42,18 @@ expect_failure "header cohort requires a positive IP threshold" \
 expect_failure "header cohort cookie percentage is bounded" \
   "observability.detection.detectors.headerCohort.maxCookiePct must be between 0 and 100" \
   "${MAXIMAL[@]}" --set observability.detection.enabled=true --set observability.detection.clickhousePassword=ci --set observability.detection.detectors.headerCohort.maxCookiePct=101
+expect_failure "foreign fleet requires a positive IP threshold" \
+  "observability.detection.detectors.foreignFleet.minIps must be greater than zero" \
+  "${MAXIMAL[@]}" --set observability.detection.enabled=true --set observability.detection.clickhousePassword=ci --set observability.detection.detectors.foreignFleet.minIps=0
+expect_failure "foreign fleet local percentage is bounded" \
+  "observability.detection.detectors.foreignFleet.maxLocalPct must be between 0 and 100" \
+  "${MAXIMAL[@]}" --set observability.detection.enabled=true --set observability.detection.clickhousePassword=ci --set observability.detection.detectors.foreignFleet.maxLocalPct=101
+expect_failure "foreign fleet needs local countries" \
+  "observability.detection.detectors.foreignFleet.localCountries must be a non-empty list" \
+  "${MAXIMAL[@]}" --set observability.detection.enabled=true --set observability.detection.clickhousePassword=ci --set 'observability.detection.detectors.foreignFleet.localCountries=null'
+expect_failure "foreign fleet language codes are plain codes" \
+  "observability.detection.detectors.foreignFleet.localLanguages entries must be 2-3 letter codes" \
+  "${MAXIMAL[@]}" --set observability.detection.enabled=true --set observability.detection.clickhousePassword=ci --set 'observability.detection.detectors.foreignFleet.localLanguages={cs;x}'
 expect_failure "fake crawler lookup cap is positive" \
   "observability.detection.detectors.fakeCrawler.maxLookups must be greater than zero" \
   "${MAXIMAL[@]}" --set observability.detection.enabled=true --set observability.detection.clickhousePassword=ci --set observability.detection.detectors.fakeCrawler.maxLookups=0
@@ -111,6 +123,12 @@ expect_failure "auto-ban rejects an unknown mode" \
   --set gateway.autoBan.enabled=true --set gateway.autoBan.password=ci --set gateway.autoBan.mode=fast \
   --set observability.enabled=true --set observability.detection.enabled=true \
   --set observability.detection.clickhousePassword=ci
+expect_failure "fleet trigger requires its detector" \
+  "gateway.autoBan.triggers.fleet.enabled requires observability.detection.detectors.foreignFleet.enabled" \
+  "${MINIMAL[@]}" --set gateway.managementClient.enabled=false --set gateway.policyStore.enabled=true \
+  --set gateway.autoBan.enabled=true --set gateway.autoBan.password=ci --set gateway.autoBan.triggers.fleet.enabled=true \
+  --set observability.enabled=true --set observability.detection.enabled=true \
+  --set observability.detection.clickhousePassword=ci --set observability.detection.detectors.foreignFleet.enabled=false
 expect_failure "Slack route requires its host" "networking.slack.host is required" \
   "${MINIMAL[@]}" --set gateway.policyStore.enabled=true --set gateway.slack.enabled=true \
   --set gateway.slack.signingSecret=ci --set networking.slack.tlsSecretName=slack-tls

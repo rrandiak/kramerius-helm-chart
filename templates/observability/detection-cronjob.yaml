@@ -21,6 +21,7 @@
     {{- range $param, $valueKey := $definition.params -}}
       {{- $value := index $cfg $valueKey -}}
       {{- if eq $param "max_running_minutes" }}{{ $value = toJson $value }}{{ end -}}
+      {{- if kindIs "slice" $value }}{{ $value = join "," $value }}{{ end -}}
       {{- $params = append $params (printf "--param_%s=%v" $param $value) -}}
     {{- end -}}
   {{- end -}}

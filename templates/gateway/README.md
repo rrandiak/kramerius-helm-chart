@@ -403,8 +403,10 @@ The opt-in `autoban` CronJob compares completed access-log windows for clients t
 continue at the same rate after receiving 429 responses. It groups by the limiter
 identity (`actor` when present, otherwise `rl_client`) and writes `/32` client-IP
 targets. Private addresses are excluded again by `gwctl`, and the policy-store
-allowlist is checked before any decision. An optional header-cohort trigger can
-create fingerprint `throttle` decisions; it never bans an entire cohort.
+allowlist is checked before any decision. Two optional fingerprint triggers use the
+detection queries of the same name: `cohort` creates `throttle` decisions for header cohorts
+and never bans one, and `fleet` creates `ban` decisions for foreign fleets, whose fingerprints
+no local visitor shares (429 with `Retry-After` until expiry).
 
 The first detection in `repeatWindow` is recorded and notified without enforcement.
 Later detections follow `ladder`, capped by `maxTtl`. `maxDecisionsPerRun`,
@@ -441,7 +443,8 @@ mode) the migration creates the role itself. Set a month aside in
 | `gateway.autoBan.killSwitch` | `false` | When true, skips enforcement. |
 | `gateway.autoBan.password` | `""` | Required password for `gateway_autoban` unless `existingSecret` is set. |
 | `gateway.autoBan.existingSecret` | `""` | Existing Secret with a `password` key for the restricted writer. With `gateway-db` on CNPG it must be `kubernetes.io/basic-auth` with `username: gateway_autoban`, because CNPG sets the role password from it. |
-| `gateway.autoBan.triggers.cohort.enabled` | `false` | Also evaluate header fingerprints for throttling. |
+| `gateway.autoBan.triggers.cohort.enabled` | `false` | Also evaluate header fingerprints for throttling. Requires `observability.detection.detectors.headerCohort.enabled`. |
+| `gateway.autoBan.triggers.fleet.enabled` | `false` | Also ban foreign-fleet fingerprints. Requires `observability.detection.detectors.foreignFleet.enabled`. |
 
 ```yaml
 gateway:

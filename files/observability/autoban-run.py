@@ -37,6 +37,9 @@ def main() -> int:
     if os.environ.get("COHORT_ENABLED", "false").lower() == "true":
         cohort = open("/autoban/auto-ban-cohort.sql", encoding="utf-8").read()
         sources.append(cohort)
+    if os.environ.get("FLEET_ENABLED", "false").lower() == "true":
+        fleet = open("/autoban/auto-ban-fleet.sql", encoding="utf-8").read()
+        sources.append(fleet)
     candidates = []
     for source in sources:
         # A query can begin with SQL comments and contain arbitrary quoting.
@@ -48,7 +51,13 @@ def main() -> int:
             "max_cookie_pct": os.environ.get("COHORT_MAX_COOKIE_PCT", "1"),
             "max_endpoints": os.environ.get("COHORT_MAX_ENDPOINTS", "6"),
             "max_browsing_pct": os.environ.get("COHORT_MAX_BROWSING_PCT", "20"),
-            "browse_min_endpoints": os.environ.get("COHORT_BROWSE_MIN_ENDPOINTS", "4")}
+            "browse_min_endpoints": os.environ.get("COHORT_BROWSE_MIN_ENDPOINTS", "4"),
+            "fleet_min_ips": os.environ.get("FLEET_MIN_IPS", "300"),
+            "fleet_max_cookie_pct": os.environ.get("FLEET_MAX_COOKIE_PCT", "1"),
+            "fleet_max_local_pct": os.environ.get("FLEET_MAX_LOCAL_PCT", "1"),
+            "fleet_local_countries": os.environ.get("FLEET_LOCAL_COUNTRIES", "CZ,SK"),
+            "fleet_local_languages": os.environ.get("FLEET_LOCAL_LANGUAGES", "cs,sk"),
+            "fleet_min_doc_spread": os.environ.get("FLEET_MIN_DOC_SPREAD", "0.5")}
         raw = clickhouse(source, query_params)
         candidates.extend(json.loads(line) for line in raw.splitlines() if line.strip())
     args = ["gwctl", "autoban", "run", "--mode", os.environ["AUTO_BAN_MODE"],

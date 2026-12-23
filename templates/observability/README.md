@@ -910,7 +910,8 @@ requires restarting the CronJob's pods so the next run reads the new value.
 | `span-fanout` | `otel_metrics_sum` (spanmetrics call counts) | Exact calls per route request up by the configured percentage over the same 24 hours one week earlier. |
 | `new-exception` | `v_logs_errors` | An exception type seen in the current hour and absent from the configured lookback. |
 | `upstream-skew` | `v_upstream_balance` | A pod takes too large a fraction of requests, or gateway p95 exceeds upstream p95 by the queue threshold. |
-| `header-cohort` | `nginx_access_logs` | One header fingerprint has many IPs and ASNs, few cookies, and a narrow endpoint set. |
+| `header-cohort` | `nginx_access_logs` | One header fingerprint has many IPs and ASNs, few cookies, and a narrow endpoint set, and few of its IPs browse other endpoints. |
+| `foreign-fleet` | `nginx_access_logs`, `crawler_verifications` | One header fingerprint has many IPs, no cookies, no local addresses or browser languages, and many documents; self-declared and DNS-verified crawlers are skipped. |
 | `forged-ua` | `nginx_access_logs` | A Chrome/Chromium/Edge 90+ claim has no `Sec-CH-UA` or `Sec-Fetch-Site` headers. |
 | `fake-crawler` | `nginx_access_logs`, `crawler_verifications` | A declared Googlebot or Bingbot address has reverse DNS that does not verify. DNS errors remain unknown and do not fire. |
 | `error-budget-burn` | `nginx_access_logs` | An endpoint's 5xx ratio burns the error budget faster than both the 1 h and 6 h thresholds. |
@@ -963,6 +964,15 @@ queries bound latency to four matching windows, fan-out to the current and prior
 | `observability.detection.detectors.headerCohort.minAsns` | `3` | Minimum distinct non-empty ASN organisations. |
 | `observability.detection.detectors.headerCohort.maxCookiePct` | `1` | Maximum percent of requests carrying a cookie. |
 | `observability.detection.detectors.headerCohort.maxEndpoints` | `6` | Maximum distinct endpoints in the cohort. |
+| `observability.detection.detectors.headerCohort.maxBrowsingPct` | `20` | Maximum percent of the cohort's IPs that browse. |
+| `observability.detection.detectors.headerCohort.browseMinEndpoints` | `4` | Distinct endpoints in the hour, across all of an IP's fingerprints, that count as browsing. |
+| `observability.detection.detectors.foreignFleet.enabled` | `true` | Enables the hourly foreign fleet detector. |
+| `observability.detection.detectors.foreignFleet.minIps` | `300` | Minimum distinct source addresses sharing a fingerprint in the hour. |
+| `observability.detection.detectors.foreignFleet.maxCookiePct` | `1` | Maximum percent of requests carrying a cookie. |
+| `observability.detection.detectors.foreignFleet.maxLocalPct` | `1` | Maximum percent of addresses in `localCountries`, and of requests whose `Accept-Language` lists one of `localLanguages`. |
+| `observability.detection.detectors.foreignFleet.localCountries` | `[CZ, SK]` | Country codes counted as local. |
+| `observability.detection.detectors.foreignFleet.localLanguages` | `[cs, sk]` | Language codes counted as local, matched against every `Accept-Language` entry. |
+| `observability.detection.detectors.foreignFleet.minDocSpread` | `0.5` | Minimum distinct documents (`uuid:` in the path) per address. |
 | `observability.detection.detectors.forgedUa.enabled` | `true` | Enables the Chromium User-Agent consistency check. |
 | `observability.detection.detectors.forgedUa.minRequests` | `20` | Minimum matching requests per fingerprint in the last hour. |
 | `observability.detection.detectors.fakeCrawler.enabled` | `true` | Enables the claimed search crawler DNS check. |
@@ -972,7 +982,18 @@ queries bound latency to four matching windows, fan-out to the current and prior
 
 `header-cohort` uses the fingerprint in place of UA entropy. Its summary includes a sample
 User-Agent, the header names, and the most common endpoints and ASNs; inspect those before
-treating a cohort as hostile. `forged-ua` reports the same evidence for fingerprints
+treating a cohort as hostile. A browser on the Kramerius client sends a different header set
+per request type, so one visitor splits into several narrow fingerprints; the browsing
+condition keeps such cohorts out, because their IPs reach other endpoints under other
+fingerprints and a narrow bot's do not.
+
+`foreign-fleet` finds crawlers that pose as browsers from residential proxies: every address
+looks like a visitor, but the fingerprint carries no local presence at all. Real visitors of a
+Czech library always bring some cookies, Czech or Slovak addresses or browser languages, and a
+link shared abroad brings many addresses to few documents (`minDocSpread`). Fingerprints whose
+requests mostly declare a crawler (`ua_class` `search-bot` or `ai-crawler`) belong to rate-limit
+rules, and fingerprints with a DNS-verified crawler address are skipped too. Change
+`localCountries` and `localLanguages` for a library elsewhere. `forged-ua` reports the same evidence for fingerprints
 claiming a modern Chromium browser without its client hints or fetch metadata.
 
 Before `fake-crawler` evaluates SQL, the existing detection CronJob checks up to

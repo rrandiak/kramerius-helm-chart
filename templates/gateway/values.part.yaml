@@ -146,9 +146,14 @@ gateway:
       backoffRatio: 0.8
       windowMinutes: 5
       sustainedWindows: 3
-    # Optional secondary fingerprint detector. Disabled by default.
+    # Optional fingerprint triggers. Disabled by default; each needs its detector enabled.
     triggers:
+      # Throttle header-cohort fingerprints (observability.detection.detectors.headerCohort).
       cohort:
+        enabled: false
+      # Ban foreign-fleet fingerprints (observability.detection.detectors.foreignFleet):
+      # many addresses, no local presence, so no local visitor shares the fingerprint.
+      fleet:
         enabled: false
     throttle:
       # Strict sustained request rate for a throttled fingerprint.
