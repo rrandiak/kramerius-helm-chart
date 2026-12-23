@@ -14,6 +14,13 @@ WITH forged AS
       AND match(http_user_agent, '(?i)(Chrome|Chromium|Edg|Edge)/[0-9]{2,}')
       AND http_sec_ch_ua = ''
       AND http_sec_fetch_site = ''
+      -- Googlebot and Bingbot send Chrome-like UAs without client hints; a claim
+      -- crawler-verify.sh confirmed by PTR and forward lookup is not a forgery.
+      AND remote_addr NOT IN
+      (
+          SELECT ip FROM default.crawler_verifications FINAL
+          WHERE verified AND checked_at >= now64(3) - INTERVAL 7 DAY
+      )
     GROUP BY hdr_fp
 )
 SELECT

@@ -148,7 +148,7 @@ want_query=false
 for arg in "$@"; do
   if [ "$want_query" = true ]; then
     printf '%s\n' "$arg" >"$DNS_QUERY"
-    printf '192.0.2.10\tgooglebot\n192.0.2.11\tgooglebot\n192.0.2.12\tgooglebot\n192.0.2.13\tgooglebot\n'
+    printf '192.0.2.10\tgooglebot\n192.0.2.11\tgooglebot\n192.0.2.12\tgooglebot\n192.0.2.13\tgooglebot\n2001:db8::1\tgooglebot\n'
     exit 0
   fi
   case "$arg" in
@@ -160,11 +160,14 @@ exit 2
 SH
 cat >"$RUN_DIR/dns-bin/nslookup" <<'SH'
 #!/bin/sh
+printf '%s\n' "$*" >>"$DNS_LOOKUPS"
+# Keyed by reverse names: BusyBox nslookup answers NXDOMAIN for a bare address with
+# -type=PTR, so a raw-IP PTR query must not find anything here either.
 if [ "${1:-}" = -type=PTR ]; then
   case "$2" in
-    192.0.2.10) cat "$DNS_FIXTURES/googlebot-ptr.txt" ;;
-    192.0.2.11) cat "$DNS_FIXTURES/fake-ptr.txt" ;;
-    192.0.2.13) cat "$DNS_FIXTURES/nxdomain-ptr.txt"; exit 1 ;;
+    10.2.0.192.in-addr.arpa) cat "$DNS_FIXTURES/googlebot-ptr.txt" ;;
+    11.2.0.192.in-addr.arpa) cat "$DNS_FIXTURES/fake-ptr.txt" ;;
+    13.2.0.192.in-addr.arpa) cat "$DNS_FIXTURES/nxdomain-ptr.txt"; exit 1 ;;
     *) exit 1 ;;
   esac
 else
@@ -176,13 +179,15 @@ fi
 SH
 chmod +x "$RUN_DIR/dns-bin/clickhouse" "$RUN_DIR/dns-bin/nslookup"
 DNS_FIXTURES="$CHART_ROOT/ci/fixtures/crawler-dns" DNS_INSERTS="$RUN_DIR/dns-inserts.sql" \
-  DNS_QUERY="$RUN_DIR/dns-query.log" \
+  DNS_QUERY="$RUN_DIR/dns-query.log" DNS_LOOKUPS="$RUN_DIR/dns-lookups.log" \
   CH_HOST=unused MAX_CRAWLER_LOOKUPS=4 PATH="$RUN_DIR/dns-bin:$PATH" \
   sh "$DETECTORS_DIR/crawler-verify.sh" >"$RUN_DIR/dns.log"
 expect "DNS pre-step records forward-confirmed Googlebot" yes "$(grep -Fq "'192.0.2.10', 'googlebot', true, 'crawl.googlebot.com'" "$RUN_DIR/dns-inserts.sql" && echo yes || echo no)"
 expect "DNS pre-step records wrong PTR as unverified" yes "$(grep -Fq "'192.0.2.11', 'googlebot', false, 'unrelated.example.net'" "$RUN_DIR/dns-inserts.sql" && echo yes || echo no)"
 expect "DNS pre-step records timeout as unknown, not fake" yes "$(grep -Fq "'192.0.2.12', 'googlebot', false, ''" "$RUN_DIR/dns-inserts.sql" && echo yes || echo no)"
 expect "DNS pre-step treats definitive no-PTR as unverified" yes "$(grep -Fq "'192.0.2.13', 'googlebot', false, 'nxdomain'" "$RUN_DIR/dns-inserts.sql" && echo yes || echo no)"
+expect "DNS pre-step asks PTR of the in-addr.arpa name, never of a bare address" yes "$(grep -Fxq -- '-type=PTR 10.2.0.192.in-addr.arpa' "$RUN_DIR/dns-lookups.log" && ! grep -Eq -- '^-type=PTR [0-9]+(\.[0-9]+){3}$' "$RUN_DIR/dns-lookups.log" && echo yes || echo no)"
+expect "DNS pre-step reverses IPv6 into nibbles" yes "$(grep -Fxq -- '-type=PTR 1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa' "$RUN_DIR/dns-lookups.log" && echo yes || echo no)"
 expect "DNS candidate query skips the preceding 24 hours" yes "$(grep -Fq 'INTERVAL 24 HOUR' "$RUN_DIR/dns-query.log" 2>/dev/null && echo yes || echo no)"
 
 "$DOCKER" network create "$NETWORK" >/dev/null
@@ -395,6 +400,9 @@ expect "cookie-bearing browser fingerprints do not fire" fleet-fp "$(as_admin --
 
 as_admin --query "INSERT INTO default.nginx_access_logs (timestamp, remote_addr, endpoint, hdr_fp, http_user_agent, http_sec_ch_ua, http_sec_fetch_site, header_names) SELECT now64(3), '192.0.2.21', '/search', 'forged-positive', 'Mozilla/5.0 Chrome/120.0.0.0 Safari/537.36', '', '', 'accept,accept-language' FROM numbers(20)"
 as_admin --query "INSERT INTO default.nginx_access_logs (timestamp, remote_addr, endpoint, hdr_fp, http_user_agent, http_sec_ch_ua, http_sec_fetch_site, header_names) SELECT now64(3), '192.0.2.22', '/search', 'forged-negative', 'Mozilla/5.0 Chrome/120.0.0.0 Safari/537.36', 'Chromium;v=120', 'same-origin', 'accept,sec-ch-ua,sec-fetch-site' FROM numbers(30)"
+# A verified Googlebot sends the same Chrome UA without client hints; it must not fire.
+as_admin --query "INSERT INTO default.crawler_verifications VALUES ('203.0.113.7','googlebot',true,'crawl-203-0-113-7.googlebot.com',now64(3))"
+as_admin --query "INSERT INTO default.nginx_access_logs (timestamp, remote_addr, endpoint, hdr_fp, http_user_agent, http_sec_ch_ua, http_sec_fetch_site, header_names) SELECT now64(3), '203.0.113.7', '/search', 'forged-verified-crawler', 'Mozilla/5.0 (compatible; Googlebot/2.1) Chrome/120.0.0.0 Safari/537.36', '', '', 'accept,accept-encoding' FROM numbers(30)"
 run_runner "" forged-ua >"$RUN_DIR/forged-ua.log"
 expect "forged Chrome fingerprint without client hints fires" 1 "$(as_admin --query "SELECT count() FROM default.detections FINAL WHERE detector='forged-ua' AND state='firing'")"
 expect "genuine Chromium headers stay below detector output" forged-positive "$(as_admin --query "SELECT entity FROM default.detections FINAL WHERE detector='forged-ua' AND state='firing'")"

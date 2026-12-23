@@ -41,13 +41,41 @@ lookup() {
     fi
 }
 
+# BusyBox nslookup (the ClickHouse image) does not reverse a bare address when -type is
+# given: it looks the address up as a host name and answers NXDOMAIN, which made every
+# genuine crawler look unverified. Ask for the in-addr.arpa / ip6.arpa name instead.
+# Prints nothing for a form it does not handle (IPv4-mapped IPv6), which stays unknown.
+reverse_name() {
+    printf '%s\n' "$1" | awk '
+        /:/ && /\./ { exit }
+        /:/ {
+            n = split($0, halves, "::")
+            nl = halves[1] == "" ? 0 : split(halves[1], l, ":")
+            nr = (n < 2 || halves[2] == "") ? 0 : split(halves[2], r, ":")
+            hex = ""
+            for (i = 1; i <= nl; i++) hex = hex pad(l[i])
+            for (i = 0; i < 8 - nl - nr; i++) hex = hex "0000"
+            for (i = 1; i <= nr; i++) hex = hex pad(r[i])
+            name = ""
+            for (i = length(hex); i >= 1; i--) name = name substr(hex, i, 1) "."
+            print tolower(name) "ip6.arpa"
+            exit
+        }
+        {
+            split($0, o, ".")
+            print o[4] "." o[3] "." o[2] "." o[1] ".in-addr.arpa"
+        }
+        function pad(group) { while (length(group) < 4) group = "0" group; return group }
+    '
+}
+
 while IFS="$(printf '\t')" read -r ip claimed; do
     [ -n "$ip" ] || continue
     case "$ip" in *[!0-9a-fA-F:.]*) echo "unknown crawler address format" >&2; continue ;; esac
     case "$claimed" in googlebot|bingbot) ;; *) continue ;; esac
 
     ptr_rc=0
-    ptr_output=$(lookup -type=PTR "$ip") || ptr_rc=$?
+    ptr_output=$(lookup -type=PTR "$(reverse_name "$ip")") || ptr_rc=$?
     ptr=$(printf '%s\n' "$ptr_output" | awk '
         /^Name:/ { name=$2 }
         /name =/ { name=$NF; sub(/\.$/, "", name) }
