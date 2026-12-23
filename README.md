@@ -123,7 +123,7 @@ helmCharts:
     repo: https://rrandiak.github.io/kramerius-helm-chart
     releaseName: kramerius
     namespace: kramerius
-    version: 1.4.0
+    version: 1.4.1
     valuesFile: values.site.yaml
 ```
 

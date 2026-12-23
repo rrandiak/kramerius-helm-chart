@@ -81,6 +81,14 @@ elif case == "stalled-process-disabled":
     detection = find("ConfigMap", "detection")
     assert detection, "detection must render"
     assert "stalled-process.sql" not in detection["data"], "a disabled detector must not be shipped"
+elif case == "clickhouse-views-without-exchange":
+    sql = find("ConfigMap", "clickhouse-maintenance")["data"]
+    replaced = sorted(key for key, body in sql.items() if "CREATE OR REPLACE" in body)
+    # CREATE OR REPLACE swaps via renameat2(RENAME_EXCHANGE), which NFS volumes reject.
+    assert not replaced, f"CREATE OR REPLACE fails on NFS-backed ClickHouse: {replaced}"
+    views = sum(body.count("CREATE VIEW") for body in sql.values())
+    drops = sum(body.count("DROP VIEW IF EXISTS") for body in sql.values())
+    assert views and views == drops, f"{views} CREATE VIEW, {drops} DROP VIEW IF EXISTS"
 else:
     raise SystemExit(f"unknown case {case}")
 PY
@@ -118,5 +126,11 @@ check_render stalled-process-disabled \
   --set observability.detection.clickhousePassword=ci-detector \
   --set observability.detection.detectors.stalledProcess.enabled=false \
   --set observability.detection.detectors.stalledProcess.maxRunningMinutes.default=0
+
+# Every view the maintenance hook can render, so none slips back to CREATE OR REPLACE.
+check_render clickhouse-views-without-exchange \
+  -f "$CHART_ROOT/values.maximal.yaml" -f "$CHART_ROOT/ci/values.ci.yaml" \
+  --set observability.otel.signals.logs.enabled=true \
+  --set observability.blackbox.enabled=true
 
 exit "$failed"

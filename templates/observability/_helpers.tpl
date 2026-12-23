@@ -408,6 +408,13 @@ Runs on every install AND upgrade as part of the clickhouse-maintenance hook
 Job, against fresh installs and long-lived ones alike. Every statement must
 therefore be idempotent.
 
+Views are replaced with DROP VIEW IF EXISTS + CREATE VIEW, never CREATE OR
+REPLACE: on an Atomic database that swaps the new view in with
+renameat2(RENAME_EXCHANGE), which NFS does not support, so every run after the
+first failed on an NFS-backed data volume. No view reads another view and the
+grants are default.*, so dropping one is safe; it is missing for the moment
+between the two statements.
+
 Column COMMENTs are not decoration here: `mcp-clickhouse`'s list_tables tool
 returns them, so they are the only schema documentation an LLM client ever
 sees. Units and sampling caveats belong in them.
@@ -503,7 +510,8 @@ CREATE TABLE IF NOT EXISTS default.deploy_events
 )
 ENGINE = MergeTree() ORDER BY timestamp;
 
-CREATE OR REPLACE VIEW default.v_deploys AS
+DROP VIEW IF EXISTS default.v_deploys;
+CREATE VIEW default.v_deploys AS
 SELECT timestamp, release, namespace, revision, chart_version, app_version,
        environment, images, values_hash
 FROM default.deploy_events;
@@ -654,7 +662,8 @@ INSERT INTO default.schema_notes (topic, note) VALUES
 -- Views depending on collector-created tables live in views-otel.sql.
 -- ---------------------------------------------------------------------------
 
-CREATE OR REPLACE VIEW default.v_endpoint_latency_5m AS
+DROP VIEW IF EXISTS default.v_endpoint_latency_5m;
+CREATE VIEW default.v_endpoint_latency_5m AS
 SELECT
     toStartOfFiveMinute(timestamp)                        AS bucket,
     endpoint,
@@ -670,7 +679,8 @@ SELECT
 FROM default.nginx_access_logs
 GROUP BY bucket, endpoint;
 
-CREATE OR REPLACE VIEW default.v_error_budget AS
+DROP VIEW IF EXISTS default.v_error_budget;
+CREATE VIEW default.v_error_budget AS
 SELECT
     toStartOfHour(timestamp)                         AS hour,
     endpoint,
@@ -680,7 +690,8 @@ SELECT
 FROM default.nginx_access_logs
 GROUP BY hour, endpoint;
 
-CREATE OR REPLACE VIEW default.v_upstream_balance AS
+DROP VIEW IF EXISTS default.v_upstream_balance;
+CREATE VIEW default.v_upstream_balance AS
 SELECT
     toStartOfFiveMinute(timestamp)                   AS bucket,
     upstream_addr,
@@ -693,7 +704,8 @@ GROUP BY bucket, upstream_addr;
 
 -- One row per header fingerprint and hour: how many addresses, networks and
 -- User-Agents share it. A botnet shows up as one hdr_fp with hundreds of IPs.
-CREATE OR REPLACE VIEW default.v_header_cohorts_1h AS
+DROP VIEW IF EXISTS default.v_header_cohorts_1h;
+CREATE VIEW default.v_header_cohorts_1h AS
 SELECT
     toStartOfHour(timestamp)                                   AS hour,
     hdr_fp,
@@ -713,7 +725,8 @@ FROM default.nginx_access_logs
 WHERE hdr_fp != ''
 GROUP BY hour, hdr_fp;
 
-CREATE OR REPLACE VIEW default.v_agent_traffic_1h AS
+DROP VIEW IF EXISTS default.v_agent_traffic_1h;
+CREATE VIEW default.v_agent_traffic_1h AS
 SELECT toStartOfHour(timestamp) AS hour, ua_class, client_app,
     multiIf(path = '/mcp', 'mcp', path = '/llms.txt' OR startsWith(path, '/agents/'), 'agent-docs',
       path IN ('/openapi.json', '/search/api/client/v7.0/openapi.json', '/search/api/client/v7.0/swagger.json'), 'openapi-guess', 'api') AS surface,
@@ -723,7 +736,8 @@ SELECT toStartOfHour(timestamp) AS hour, ua_class, client_app,
 FROM default.nginx_access_logs
 GROUP BY hour, ua_class, client_app, surface;
 
-CREATE OR REPLACE VIEW default.v_cache_effectiveness AS
+DROP VIEW IF EXISTS default.v_cache_effectiveness;
+CREATE VIEW default.v_cache_effectiveness AS
 SELECT
     toStartOfHour(timestamp)                                AS hour,
     endpoint,
@@ -747,7 +761,8 @@ the exporter creates them when the collector starts.
 -- full otherwise (the join's right side and a pre-aggregation see no outer
 -- WHERE), so the time range is a required argument rather than a convention.
 --   SELECT * FROM default.v_slow_traces(from = '2026-11-20 10:00:00', to = '2026-11-20 11:00:00')
-CREATE OR REPLACE VIEW default.v_slow_traces AS
+DROP VIEW IF EXISTS default.v_slow_traces;
+CREATE VIEW default.v_slow_traces AS
 SELECT
     t.Timestamp                                AS timestamp,
     t.TraceId                                  AS trace_id,
@@ -782,7 +797,8 @@ WHERE t.Timestamp >= {from:DateTime64(3)}
 --
 -- Counts here are over SAMPLED spans: use the shape (which span name repeats,
 -- and how the ratio moves week over week), not the absolute number.
-CREATE OR REPLACE VIEW default.v_span_fanout AS
+DROP VIEW IF EXISTS default.v_span_fanout;
+CREATE VIEW default.v_span_fanout AS
 SELECT
     TraceId                                    AS trace_id,
     min(Timestamp)                             AS started_at,
@@ -798,7 +814,8 @@ GROUP BY TraceId;
 
 -- Any metric split by the running application version, for before/after a
 -- deploy. service.version is set from the component's image tag.
-CREATE OR REPLACE VIEW default.v_release_compare AS
+DROP VIEW IF EXISTS default.v_release_compare;
+CREATE VIEW default.v_release_compare AS
 SELECT
     toStartOfHour(Timestamp)                          AS hour,
     ServiceName                                       AS service,
@@ -812,7 +829,8 @@ GROUP BY hour, service, version, span;
 {{- end }}
 
 {{- define "kramerius.observability.clickhouseBlackboxViewsSql" -}}
-CREATE OR REPLACE VIEW default.v_blackbox AS
+DROP VIEW IF EXISTS default.v_blackbox;
+CREATE VIEW default.v_blackbox AS
 SELECT timestamp, source, probe, value_s, status
 FROM default.blackbox_measurements FINAL;
 {{- end }}
@@ -838,7 +856,8 @@ tables are created by the metrics pipeline, which may be enabled independently.
 -- explicit-bucket histograms, so those columns are always 0. For the true tail
 -- go to otel_traces / v_slow_traces — tail sampling keeps EVERY slow trace, so
 -- it is the right table for the worst case and the wrong one for counting.
-CREATE OR REPLACE VIEW default.v_span_latency_5m AS
+DROP VIEW IF EXISTS default.v_span_latency_5m;
+CREATE VIEW default.v_span_latency_5m AS
 WITH arrayFirstIndex(c -> c >= 0.95 * sum(Count), arrayCumSum(sumForEach(BucketCounts))) AS p95_bucket
 SELECT
     toStartOfFiveMinute(TimeUnix)                    AS bucket,
@@ -859,7 +878,8 @@ GROUP BY bucket, service, span, route, method, status_code;
 
 -- Exact call rate and error rate per span. Delta temporality, so a plain sum()
 -- over a time range is the true count — no windowed differencing needed.
-CREATE OR REPLACE VIEW default.v_span_call_rate AS
+DROP VIEW IF EXISTS default.v_span_call_rate;
+CREATE VIEW default.v_span_call_rate AS
 SELECT
     toStartOfFiveMinute(TimeUnix)                               AS bucket,
     ServiceName                                                 AS service,
@@ -874,7 +894,8 @@ GROUP BY bucket, service, span, route;
 
 {{- define "kramerius.observability.clickhouseOtelLogViewsSql" -}}
 -- SeverityNumber >= 17 is ERROR and above in the OTEL log data model.
-CREATE OR REPLACE VIEW default.v_logs_errors AS
+DROP VIEW IF EXISTS default.v_logs_errors;
+CREATE VIEW default.v_logs_errors AS
 SELECT
     toStartOfHour(Timestamp)                          AS hour,
     ServiceName                                       AS service,

@@ -3,6 +3,12 @@
 All notable changes to this chart are documented here. This project follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.4.1] - Unreleased
+
+### Fixed
+
+- The `clickhouse-maintenance` hook failed on every run after the first when ClickHouse data is on NFS: `CREATE OR REPLACE VIEW` swaps the view in with `renameat2(RENAME_EXCHANGE)`, which NFS rejects, so the hook (and with it the ArgoCD sync) failed and the rest of `init.sql` was skipped. Views are now dropped and re-created (`observability.enabled`).
+
 ## [1.4.0] - 2026-12-23
 
 ### Added
