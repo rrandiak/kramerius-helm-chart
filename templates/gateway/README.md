@@ -408,8 +408,11 @@ detection queries of the same name: `cohort` creates `throttle` decisions for he
 and never bans one, and `fleet` creates `ban` decisions for foreign fleets, whose fingerprints
 no local visitor shares (429 with `Retry-After` until expiry).
 
-The first detection in `repeatWindow` is recorded and notified without enforcement.
-Later detections follow `ladder`, capped by `maxTtl`. `maxDecisionsPerRun`,
+The first detection in `repeatWindow` is recorded and notified without enforcement;
+in `enforce` mode the record is an already expired `source=auto` ban, so the next
+detection (one run later) takes the first enforcing ladder step. Later detections follow
+`ladder`, capped by `maxTtl`. `dryrun` writes nothing to the policy database, so every
+dry-run decision shows step 0 and the ladder cannot be previewed there. `maxDecisionsPerRun`,
 `maxTargetsActive`, and `killSwitch` stop enforcement when their safety limit is
 reached. Every candidate, including dry-run and skipped candidates, is recorded
 in ClickHouse `default.gw_decisions` with its evidence and rerunnable SQL.

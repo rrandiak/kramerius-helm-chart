@@ -6,7 +6,10 @@
 match order. `allow add|list|remove` manages CIDR or header-fingerprint exceptions.
 `gwctl autoban run --mode dryrun|enforce` reads candidate JSON lines from stdin,
 checks allowlist and escalation history, and in enforce mode inserts temporary
-`source=auto` policy rows and audit events through the restricted writer role.
+`source=auto` policy rows and audit events through the restricted writer role. A first
+occurrence (ladder step 0) is stored as an already expired `source=auto` row (audit action
+`ban.record`): it blocks nothing and is the history the next detection escalates from.
+Dry run writes nothing, so it always reports step 0.
 `import --from-redis` imports `gw:state` without modifying Redis. `snapshot` prints the
 compiled gateway contract. `publish --force` and `status` use Redis `gw:snapshot` and
 `gw:snapshot:version`; status reports whether Redis matches the current compiled policy.

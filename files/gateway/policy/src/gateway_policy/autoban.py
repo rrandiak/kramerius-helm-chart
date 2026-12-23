@@ -170,7 +170,7 @@ def run(
     kill_switch: bool = False,
     now: datetime | None = None,
 ) -> list[dict[str, Any]]:
-    """Evaluate candidates and, in enforce mode, insert selected bans atomically."""
+    """Evaluate candidates and, in enforce mode, insert records and bans atomically."""
     if mode not in {"dryrun", "enforce"}:
         raise ValueError("mode must be dryrun or enforce")
     ladder = limit_ladder(ladder, max_ttl)
@@ -225,12 +225,20 @@ def run(
         )
         if mode == "enforce":
             for item in plan:
-                if item["action"] not in {"ban", "throttle"}:
+                if item["action"] not in {"record", "ban", "throttle"}:
                     continue
+                # A record (step 0, TTL 0) is stored already expired: it never reaches the
+                # snapshot, but it is the history that moves the next detection up the ladder.
                 expiry = now + item["ttl_delta"]
                 target_cidr = item["target"] if item["target_type"] == "cidr" else None
                 target_fp = item["target"] if item["target_type"] == "fp" else None
-                reason = f"Auto-ban detector {item['detector']} for {item['identity']}"
+                if item["action"] == "record":
+                    reason = (
+                        f"Auto-ban detector {item['detector']} recorded {item['identity']}"
+                        " (first occurrence, not enforced)"
+                    )
+                else:
+                    reason = f"Auto-ban detector {item['detector']} for {item['identity']}"
                 inserted = conn.execute(
                     "INSERT INTO bans(target_cidr,target_fp,reason,source,kind,detector,evidence,"
                     "created_by,expires_at,rate_per_minute) "
@@ -261,8 +269,12 @@ def run(
                 }
                 conn.execute(
                     "INSERT INTO audit(actor,action,object_type,object_id,after) "
-                    "VALUES('autoban','ban.add','ban',%s,%s)",
-                    (str(inserted["id"]), Jsonb(audit)),
+                    "VALUES('autoban',%s,'ban',%s,%s)",
+                    (
+                        "ban.record" if item["action"] == "record" else "ban.add",
+                        str(inserted["id"]),
+                        Jsonb(audit),
+                    ),
                 )
     return plan
 

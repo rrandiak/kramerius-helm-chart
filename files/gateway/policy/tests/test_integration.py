@@ -265,6 +265,44 @@ def test_autoban_role_dryrun_enforce_ladder_and_privileges(db):
 
 
 @pytest.mark.skipif(not AUTOBAN_URL, reason="test-db provisions gateway_autoban")
+def test_enforce_records_the_first_occurrence_so_the_next_one_bans(db):
+    # No seeded history: the record that enforce writes itself must start the ladder.
+    target = "d" * 32
+    candidate = {
+        "target": target,
+        "target_type": "fp",
+        "kind": "ban",
+        "detector": "foreign-fleet",
+        "identity": target,
+        "evidence": {"ips": "17000"},
+        "query": "SELECT 1",
+    }
+
+    def enforce():
+        result = CliRunner().invoke(
+            main,
+            ["--database-url", AUTOBAN_URL, "autoban", "run", "--mode", "enforce"],
+            input=json.dumps(candidate) + "\n",
+        )
+        assert result.exit_code == 0, result.output
+        return json.loads(next(line for line in result.output.splitlines() if line.startswith("{")))
+
+    first = enforce()
+    assert (first["action"], first["step"]) == ("record", 0)
+    assert compile_snapshot(db)["bans"]["fingerprints"] == []
+    assert (
+        db.execute(
+            "SELECT count(*) FROM audit WHERE actor='autoban' AND action='ban.record'"
+        ).fetchone()[0]
+        == 1
+    )
+
+    second = enforce()
+    assert (second["action"], second["step"], second["ttl"]) == ("ban", 1, "1h")
+    assert [b["target"] for b in compile_snapshot(db)["bans"]["fingerprints"]] == [target]
+
+
+@pytest.mark.skipif(not AUTOBAN_URL, reason="test-db provisions gateway_autoban")
 def test_autoban_cli_emits_json_per_candidate_and_fuses_without_writes(db):
     candidates = []
     for address in ("8.8.8.8", "1.1.1.1"):

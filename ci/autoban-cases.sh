@@ -179,21 +179,27 @@ expect "dryrun records the trigger query in gw_decisions" 1 "$dry_count"
 dry_bans="$(pg_query "SELECT count(*) FROM bans WHERE source='auto' AND target_cidr='$BAD_IP/32' AND expires_at>now()")"
 expect "dryrun does not create a Postgres ban" 0 "$dry_bans"
 
-# Step zero is deliberately record-only. An expired prior event models the
-# first repeat, whose TTL is the first enforcing ladder entry (1h).
-pg_query "INSERT INTO bans(target_cidr,reason,source,kind,detector,evidence,created_by,created_at,expires_at) VALUES('$BAD_IP/32','expired prior auto-ban','auto','ban','auto-ban','{}','ci',now()-interval '2 minutes',now()-interval '1 minute')" >/dev/null
-run_cron enforce 20 >"$WORK/enforce.out"
-auto_row="$(pg_query "SELECT count(*) FROM bans WHERE source='auto' AND target_cidr='$BAD_IP/32' AND expires_at>now() AND expires_at BETWEEN now()+interval '59 minutes' AND now()+interval '61 minutes'")"
-expect "enforce creates a source=auto ban at the first ladder TTL" 1 "$auto_row"
-enforce_audit="$(as_admin --query "SELECT count() FROM default.gw_decisions WHERE mode='enforce' AND target='$BAD_IP/32' AND position(query,'Failure-to-back-off trigger')>0")"
-expect "enforce records its trigger query in gw_decisions" 1 "$enforce_audit"
-pg_query "INSERT INTO bans(target_cidr,reason,source,kind,detector,evidence,created_by,created_at,expires_at) VALUES('$FUSE_IP/32','expired prior auto-ban','auto','ban','auto-ban','{}','ci',now()-interval '2 minutes',now()-interval '1 minute')" >/dev/null
+# Step zero is record-only, and enforce stores the record as an already expired
+# auto ban: no history is seeded, so the ladder must start from that record.
+run_cron enforce 20 >"$WORK/record.out"
+record_rows="$(pg_query "SELECT count(*) FROM bans WHERE source='auto' AND target_cidr='$BAD_IP/32' AND expires_at<=now()")"
+expect "enforce stores the first occurrence as an expired record" 1 "$record_rows"
+record_active="$(pg_query "SELECT count(*) FROM bans WHERE source='auto' AND target_cidr='$BAD_IP/32' AND expires_at>now()")"
+expect "the first occurrence enforces nothing" 0 "$record_active"
+
+# Both clients now repeat (step 1); a fuse of zero lets neither be banned.
 fuse_bans_before="$(pg_query "SELECT count(*) FROM bans WHERE source='auto' AND target_cidr='$FUSE_IP/32' AND expires_at>now()")"
 run_cron enforce 0 >"$WORK/fuse.out" 2>"$WORK/fuse.err"
 fuse_bans_after="$(pg_query "SELECT count(*) FROM bans WHERE source='auto' AND target_cidr='$FUSE_IP/32' AND expires_at>now()")"
 expect "max-decisions fuse creates no active ban" "$fuse_bans_before" "$fuse_bans_after"
 fuse_audit="$(as_admin --query "SELECT count() FROM default.gw_decisions WHERE mode='enforce' AND target='$FUSE_IP/32' AND position(query,'Failure-to-back-off trigger')>0 AND reason='max-decisions-per-run exceeded'")"
 expect "max-decisions fuse persists a FUSE decision" 1 "$fuse_audit"
+
+run_cron enforce 20 >"$WORK/enforce.out"
+auto_row="$(pg_query "SELECT count(*) FROM bans WHERE source='auto' AND target_cidr='$BAD_IP/32' AND expires_at>now() AND expires_at BETWEEN now()+interval '59 minutes' AND now()+interval '61 minutes'")"
+expect "the repeat creates a source=auto ban at the first ladder TTL" 1 "$auto_row"
+enforce_audit="$(as_admin --query "SELECT count() FROM default.gw_decisions WHERE mode='enforce' AND target='$BAD_IP/32' AND position(query,'Failure-to-back-off trigger')>0")"
+expect "enforce records record, fuse and ban in gw_decisions" 3 "$enforce_audit"
 
 export GWCTL_DATABASE_URL="postgresql://gateway:ci@gateway-db-rw:5432/gateway"
 export GWCTL_REDIS_URL="redis://gateway-redis.kramerius.svc.cluster.local:6379/0"
