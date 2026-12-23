@@ -2,7 +2,7 @@
 
 The dict has peak, active bans in ``bans: {cidrs: [...], fingerprints: [...]}``; each
 ban has ``target``, ``source``, ``kind``, and ``expires_at`` (UTC ISO 8601 or null),
-sorted by target. It also has ordered profiles, global_rules, profile_rules,
+and a throttle with its own rate also ``rate_per_minute``, sorted by target. It also has ordered profiles, global_rules, profile_rules,
 needs_username, and allowlist split into CIDR and fingerprint lists. Rule/profile list
 order is database position order; sorted-key JSON is the canonical serialization.
 """
@@ -32,6 +32,9 @@ def compile_rows(rows: dict[str, Any], now: datetime | None = None) -> dict[str,
             "kind": ban["kind"],
             "expires_at": expiry_text,
         }
+        # Omitted when unset, so snapshots of policies without rates stay byte-identical.
+        if ban.get("rate_per_minute") is not None:
+            entry["rate_per_minute"] = ban["rate_per_minute"]
         (bans_fp if ban.get("target_fp") else bans_cidr).append(entry)
     profiles = [
         {k: p[k] for k in ("name", "ip", "username", "headers", "hdr_fp") if p.get(k) is not None}
@@ -89,7 +92,7 @@ def compile_snapshot(conn: Any) -> dict[str, Any]:
         queries = {
             "profiles": "SELECT name,position,ip::text,username,headers,hdr_fp FROM profiles ORDER BY position",
             "rules": "SELECT name,position,endpoints,profile_refs,rl_window,rl_peak,rl_off,dl_window,dl_peak,dl_off FROM rules ORDER BY position",
-            "bans": "SELECT target_cidr::text AS target_cidr,target_fp,source,kind,expires_at,revoked_at FROM bans",
+            "bans": "SELECT target_cidr::text AS target_cidr,target_fp,source,kind,expires_at,revoked_at,rate_per_minute FROM bans",
             "allowlist": "SELECT target_cidr::text AS target_cidr,target_fp FROM allowlist",
         }
         for table, query in queries.items():

@@ -117,4 +117,52 @@ check("fingerprint throttle allows its configured burst then returns 429; other 
   throttle_status == nil and status == 429 and actor == "autoban-throttle"
     and other_status == nil and other_actor == "")
 
+
+-- A decision's own rate wins over gateway.autoBan.throttle (still 2 per 60 s here).
+counters = {}
+ngx.var.hdr_fp = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+local rated = {
+  bans = {}, ban_entries = {},
+  ban_fingerprints = { [ngx.var.hdr_fp] = {
+    target = ngx.var.hdr_fp, source = "auto", kind = "throttle", rate_per_minute = 3,
+  } }, allowlist = { cidrs = {}, fingerprints = {} },
+  profiles = {}, global_rules = {}, profile_rules = {},
+}
+local statuses = {}
+for i = 1, 4 do
+  local _, st = request(rated)
+  statuses[i] = st or 200
+end
+check("fingerprint throttle uses its decision rate over the configured one",
+  statuses[1] == 200 and statuses[2] == 200 and statuses[3] == 200 and statuses[4] == 429)
+
+-- An automatic CIDR throttle throttles; it used to fall through to a hard 403.
+counters = {}
+ngx.var.hdr_fp = "cccccccccccccccccccccccccccccccc"
+local cidr_throttle = {
+  bans = { "192.0.2.0/24" }, ban_entries = {
+    { target = "192.0.2.0/24", source = "auto", kind = "throttle", rate_per_minute = 2 },
+  }, ban_fingerprints = {}, allowlist = { cidrs = {}, fingerprints = {} },
+  profiles = {}, global_rules = {}, profile_rules = {},
+}
+statuses = {}
+local actors = {}
+for i = 1, 3 do
+  local a, st = request(cidr_throttle)
+  statuses[i], actors[i] = st or 200, a
+end
+check("automatic CIDR throttle allows its rate, then 429 (not 403), shared by the CIDR",
+  statuses[1] == 200 and statuses[2] == 200 and statuses[3] == 429 and actors[3] == "autoban-throttle")
+
+-- An operator CIDR entry still wins over an automatic throttle on the same addresses.
+local operator_wins = {
+  bans = { "192.0.2.0/24" }, ban_entries = {
+    { target = "192.0.2.0/24", source = "auto", kind = "throttle", rate_per_minute = 100 },
+    { target = "192.0.2.44/32", source = "operator", kind = "ban" },
+  }, ban_fingerprints = {}, allowlist = { cidrs = {}, fingerprints = {} },
+  profiles = {}, global_rules = {}, profile_rules = {},
+}
+local _, operator_status = request(operator_wins)
+check("an operator ban on the same address still returns 403", operator_status == 403)
+
 if failures > 0 then os.exit(1) end

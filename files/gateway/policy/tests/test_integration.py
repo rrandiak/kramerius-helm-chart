@@ -309,6 +309,42 @@ def test_autoban_cli_emits_json_per_candidate_and_fuses_without_writes(db):
     assert db.execute("SELECT count(*) FROM bans").fetchone()[0] == before
 
 
+@pytest.mark.skipif(not AUTOBAN_URL, reason="test-db provisions gateway_autoban")
+def test_enforced_throttle_stores_its_rate_and_the_snapshot_carries_it(db):
+    target = "c" * 32
+    candidate = {
+        "target": target,
+        "target_type": "fp",
+        "kind": "throttle",
+        "detector": "fp-surge",
+        "identity": target,
+        "evidence": {"ips": "800"},
+        "query": "SELECT 1",
+        "rate_per_minute": 75,
+    }
+    with db.transaction():
+        # One earlier record, so this run is a repeat and acts instead of recording.
+        db.execute(
+            "INSERT INTO bans(target_fp,reason,source,kind,created_by,expires_at) "
+            "VALUES(%s,'history','auto','throttle','autoban',now()-interval '1 minute')",
+            (target,),
+        )
+    result = CliRunner().invoke(
+        main,
+        ["--database-url", AUTOBAN_URL, "autoban", "run", "--mode", "enforce"],
+        input=json.dumps(candidate) + "\n",
+    )
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output.splitlines()[0])["rate_per_minute"] == 75
+    stored = db.execute(
+        "SELECT rate_per_minute FROM bans WHERE target_fp=%s AND expires_at > now()", (target,)
+    ).fetchone()[0]
+    assert stored == 75
+    fingerprints = compile_snapshot(db)["bans"]["fingerprints"]
+    assert [b["rate_per_minute"] for b in fingerprints if b["target"] == target] == [75]
+
+
 def test_compile_is_independent_of_the_connection_row_factory(db):
     """The publisher compiles through store.connect() (dict_row); the result must be the
     same as through a tuple-row connection, with real values, not column names."""

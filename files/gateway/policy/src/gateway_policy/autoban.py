@@ -67,6 +67,12 @@ def validate_candidate(candidate: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("fingerprint target must be 32 hexadecimal characters")
     if not isinstance(candidate["evidence"], dict) or not isinstance(candidate["query"], str):
         raise ValueError("evidence must be an object and query must be a string")
+    rate = candidate.get("rate_per_minute")
+    if rate is not None:
+        if candidate["kind"] != "throttle":
+            raise ValueError("rate_per_minute applies to throttle decisions only")
+        if isinstance(rate, bool) or not isinstance(rate, int) or rate < 1:
+            raise ValueError("rate_per_minute must be a positive integer")
     return candidate
 
 
@@ -227,7 +233,8 @@ def run(
                 reason = f"Auto-ban detector {item['detector']} for {item['identity']}"
                 inserted = conn.execute(
                     "INSERT INTO bans(target_cidr,target_fp,reason,source,kind,detector,evidence,"
-                    "created_by,expires_at) VALUES(%s,%s,%s,'auto',%s,%s,%s,'autoban',%s) RETURNING id",
+                    "created_by,expires_at,rate_per_minute) "
+                    "VALUES(%s,%s,%s,'auto',%s,%s,%s,'autoban',%s,%s) RETURNING id",
                     (
                         target_cidr,
                         target_fp,
@@ -236,6 +243,7 @@ def run(
                         item["detector"],
                         Jsonb(item["evidence"]),
                         expiry,
+                        item.get("rate_per_minute"),
                     ),
                 ).fetchone()
                 audit = {
@@ -249,6 +257,7 @@ def run(
                     "query": item["query"],
                     "mode": mode,
                     "expires_at": expiry.isoformat(),
+                    "rate_per_minute": item.get("rate_per_minute"),
                 }
                 conn.execute(
                     "INSERT INTO audit(actor,action,object_type,object_id,after) "
@@ -267,6 +276,7 @@ def output_decision(item: dict[str, Any], mode: str) -> str:
             "reason": item["reason"],
             "ttl": item["ttl"],
             "mode": mode,
+            "rate_per_minute": item.get("rate_per_minute"),
         },
         sort_keys=True,
     )

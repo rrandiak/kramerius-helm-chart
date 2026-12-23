@@ -16,5 +16,9 @@ ALTER TABLE profiles ADD COLUMN IF NOT EXISTS hdr_fp TEXT;
 ALTER TABLE bans ADD COLUMN IF NOT EXISTS target_fp TEXT;
 ALTER TABLE bans ADD COLUMN IF NOT EXISTS target_cidr CIDR;
 ALTER TABLE bans ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'ban';
+-- Per-decision throttle rate; NULL means the gateway's configured gateway.autoBan.throttle.
+-- Added without a schema version bump: older code never selects it, so components of
+-- either version keep working on the same database.
+ALTER TABLE bans ADD COLUMN IF NOT EXISTS rate_per_minute INTEGER CHECK (rate_per_minute > 0);
 ALTER TABLE allowlist ADD COLUMN IF NOT EXISTS target_fp TEXT;
 ALTER TABLE allowlist ADD COLUMN IF NOT EXISTS target_cidr CIDR;

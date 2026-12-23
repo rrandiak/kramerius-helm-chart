@@ -152,6 +152,22 @@ local function is_banned(req_ip, bans)
   return common.ip_in_cidrs(req_ip, bans)
 end
 
+-- An automatic throttle decision: one GCRA bucket per decision target, shared by every
+-- client it covers (all IPs of a fingerprint, all addresses of a CIDR). The decision's own
+-- rate_per_minute when it has one, else gateway.autoBan.throttle.
+local function throttle_allows(key, decision)
+  local throttle = RC.auto_ban and RC.auto_ban.throttle or {}
+  local max_requests = throttle.max_requests or 30
+  local window_seconds = throttle.window_seconds or 60
+  local rate = tonumber(decision.rate_per_minute)
+  if rate and rate >= 1 then
+    max_requests, window_seconds = rate, 60
+  end
+  return gcra_check(
+    ngx.shared.gateway_rl, key, ngx.now(), window_seconds / max_requests,
+    (max_requests - 1) * window_seconds / max_requests, window_seconds * 2, "rl")
+end
+
 local function download_cost(max_bytes, window_seconds, content_length)
   if not content_length or content_length <= 0 then return nil end
   local byte_rate = max_bytes / window_seconds
@@ -252,7 +268,11 @@ function _M.on_access()
       end
     end
   end
-  if cidr_ban then
+  local cidr_throttle
+  if cidr_ban and cidr_ban.source == "auto" and cidr_ban.kind == "throttle" then
+    -- Handled below after the access identity is established, like a fingerprint throttle.
+    cidr_throttle = cidr_ban
+  elseif cidr_ban then
     if cidr_ban.source == "auto" and cidr_ban.kind == "ban" then
       local expires = cidr_ban.expires_at and common.iso_to_epoch(cidr_ban.expires_at)
       local retry_after = expires and math.max(1, math.ceil(expires - ngx.time())) or 60
@@ -287,16 +307,16 @@ function _M.on_access()
   ngx.ctx.rl_profile  = profile_name
   ngx.var.actor       = profile_name or ""
 
+  local throttles = {}
   if type(fingerprint_ban) == "table" and fingerprint_ban.source == "auto"
       and fingerprint_ban.kind == "throttle" then
-    local throttle = RC.auto_ban and RC.auto_ban.throttle or {}
-    local max_requests = throttle.max_requests or 30
-    local window_seconds = throttle.window_seconds or 60
-    local allowed, retry_after = gcra_check(
-      ngx.shared.gateway_rl, "autoban:throttle:" .. fp,
-      ngx.now(), window_seconds / max_requests,
-      (max_requests - 1) * window_seconds / max_requests,
-      window_seconds * 2, "rl")
+    throttles[#throttles + 1] = { "autoban:throttle:" .. fp, fingerprint_ban }
+  end
+  if cidr_throttle then
+    throttles[#throttles + 1] = { "autoban:throttle:cidr:" .. cidr_throttle.target, cidr_throttle }
+  end
+  for _, throttle in ipairs(throttles) do
+    local allowed, retry_after = throttle_allows(throttle[1], throttle[2])
     ngx.var.actor = "autoban-throttle"
     if not allowed then
       ngx.status = 429

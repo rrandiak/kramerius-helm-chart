@@ -136,6 +136,42 @@ def test_autoban_excludes_private_addresses_and_accepts_fingerprint():
     assert _select(_candidate("b" * 32, "fp"))["action"] == "record"
 
 
+def test_autoban_rate_applies_to_throttles_only_and_must_be_a_positive_integer():
+    throttle = {**_candidate("b" * 32, "fp"), "kind": "throttle", "rate_per_minute": 90}
+    assert _select(throttle)["rate_per_minute"] == 90  # carried into the plan
+    with pytest.raises(ValueError, match="throttle decisions only"):
+        _select({**_candidate(), "rate_per_minute": 90})
+    for bad in (0, -5, 1.5, "90", True):
+        with pytest.raises(ValueError, match="positive integer"):
+            _select({**throttle, "rate_per_minute": bad})
+
+
+def test_compiler_carries_a_throttle_rate_and_omits_an_unset_one():
+    now = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    later = now + timedelta(hours=1)
+    rows = {
+        "bans": [
+            {
+                "target_fp": "f" * 32,
+                "source": "auto",
+                "kind": "throttle",
+                "expires_at": later,
+                "rate_per_minute": 90,
+            },
+            {
+                "target_cidr": "192.0.2.0/24",
+                "source": "auto",
+                "kind": "throttle",
+                "expires_at": later,
+                "rate_per_minute": None,
+            },
+        ],
+    }
+    bans = compile_rows(rows, now)["bans"]
+    assert bans["fingerprints"][0]["rate_per_minute"] == 90
+    assert "rate_per_minute" not in bans["cidrs"][0]  # older snapshots stay byte-identical
+
+
 def test_apply_yaml_rejects_unknown_fields():
     with pytest.raises(ValueError, match="unknown policy field"):
         validate_policy({"profiles": [], "surprise": True})
