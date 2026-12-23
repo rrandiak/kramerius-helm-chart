@@ -179,6 +179,8 @@ gateway:
     maxDecisionsPerRun: 20
     maxTargetsActive: 500
     killSwitch: false
+    # gateway_autoban login password. On CNPG an existingSecret must be basic-auth with
+    # username gateway_autoban (see templates/gateway/values.part.yaml).
     password: ""
     existingSecret: ""
     trigger:

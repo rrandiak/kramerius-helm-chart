@@ -27,6 +27,16 @@ done
 pg_port=15432
 redis_port=16379
 pids=()
+
+# Docker is already needed for --image, so it stands in for a missing local redis-cli;
+# the image matches the gateway Redis.
+redis() {
+  if command -v redis-cli >/dev/null; then
+    redis-cli "$@"
+  else
+    docker run --rm -i --network host "${REDIS_CLI_IMAGE:-redis:7.4.12-alpine}" redis-cli "$@"
+  fi
+}
 cleanup() {
   for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
 }
@@ -37,10 +47,18 @@ if [[ "$direct" != true ]]; then
   pids+=("$!")
   kubectl -n "$namespace" port-forward svc/gateway-redis "$redis_port:6379" >/dev/null 2>&1 &
   pids+=("$!")
+  redis_up=false
   for _ in $(seq 1 50); do
-    if redis-cli -h 127.0.0.1 -p "$redis_port" PING >/dev/null 2>&1; then break; fi
+    if redis -h 127.0.0.1 -p "$redis_port" PING >/dev/null 2>&1; then redis_up=true; break; fi
     sleep 0.2
   done
+  # kubectl port-forward runs in the background with its output discarded, so a wrong
+  # context or namespace only shows up here.
+  [[ "$redis_up" == true ]] || {
+    echo "Cannot reach svc/gateway-redis in namespace $namespace through kubectl context" \
+      "'$(kubectl config current-context 2>/dev/null)'. Set KUBECONFIG or the context." >&2
+    exit 1
+  }
   export GWCTL_DATABASE_URL="${GWCTL_DATABASE_URL:-postgresql://gateway:${GATEWAY_DB_PASSWORD:?set GATEWAY_DB_PASSWORD}@127.0.0.1:${pg_port}/gateway}"
   export GWCTL_REDIS_URL="redis://127.0.0.1:${redis_port}/0"
 fi
@@ -58,10 +76,10 @@ run_gwctl() {
 work="$(mktemp -d)"
 trap 'cleanup; rm -rf "$work"' EXIT
 if [[ "$direct" == true ]]; then
-  redis-cli -u "$GWCTL_REDIS_URL" --raw GET gw:state >"$work/state.json"
+  redis -u "$GWCTL_REDIS_URL" --raw GET gw:state >"$work/state.json"
   [[ -s "$work/state.json" ]] || { echo 'Redis key gw:state is empty' >&2; exit 1; }
 else
-  redis-cli -h 127.0.0.1 -p "$redis_port" --raw GET gw:state >"$work/state.json"
+  redis -h 127.0.0.1 -p "$redis_port" --raw GET gw:state >"$work/state.json"
   [[ -s "$work/state.json" ]] || { echo 'Redis key gw:state is empty' >&2; exit 1; }
 fi
 

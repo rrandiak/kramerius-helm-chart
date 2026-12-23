@@ -89,6 +89,25 @@ elif case == "clickhouse-views-without-exchange":
     views = sum(body.count("CREATE VIEW") for body in sql.values())
     drops = sum(body.count("DROP VIEW IF EXISTS") for body in sql.values())
     assert views and views == drops, f"{views} CREATE VIEW, {drops} DROP VIEW IF EXISTS"
+elif case in ("gateway-autoban-role-provisioned", "gateway-autoban-role-enabled"):
+    # The CNPG owner of gateway-db is no superuser, so gwctl migrate cannot create the
+    # role; CNPG must, whenever the database exists.
+    roles = find("Cluster", "gateway-db")["spec"]["managed"]["roles"]
+    role = next(r for r in roles if r["name"] == "gateway_autoban")
+    for attribute in ("superuser", "createdb", "createrole", "replication", "bypassrls", "inherit"):
+        assert role[attribute] is False, f"gateway_autoban must not have {attribute}"
+    login = find("Secret", "gateway-autoban-login")
+    if case == "gateway-autoban-role-provisioned":
+        assert role["login"] is False, "no login while auto-ban is off"
+        assert "passwordSecret" not in role
+        assert login is None, "no login Secret while auto-ban is off"
+    else:
+        assert role["login"] is True
+        assert role["passwordSecret"] == {"name": "gateway-autoban-login"}
+        assert login["type"] == "kubernetes.io/basic-auth", "CNPG reads username and password"
+        assert login["stringData"]["username"] == "gateway_autoban", "CNPG rejects a mismatched username"
+        app = find("Secret", "gateway-autoban")["stringData"]["password"]
+        assert login["stringData"]["password"] == app, "CNPG and the CronJob must use one password"
 else:
     raise SystemExit(f"unknown case {case}")
 PY
@@ -132,5 +151,11 @@ check_render clickhouse-views-without-exchange \
   -f "$CHART_ROOT/values.maximal.yaml" -f "$CHART_ROOT/ci/values.ci.yaml" \
   --set observability.otel.signals.logs.enabled=true \
   --set observability.blackbox.enabled=true
+
+check_render gateway-autoban-role-provisioned "${STANDARD[@]}" \
+  --set gateway.policyStore.database.provision=true
+
+check_render gateway-autoban-role-enabled \
+  -f "$CHART_ROOT/values.maximal.yaml" -f "$CHART_ROOT/ci/values.ci.yaml"
 
 exit "$failed"

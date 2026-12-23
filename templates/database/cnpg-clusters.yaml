@@ -29,6 +29,17 @@ spec:
   {{- if and (eq $role "process") (eq (include "kramerius.observability.stalledProcessEnabled" $) "true") }}
   {{- $managedRoles = append $managedRoles (dict "name" "process_detector" "ensure" "present" "login" true "createdb" false "createrole" false "superuser" false "passwordSecret" (dict "name" (include "kramerius.observability.processDatabaseSecretName" $ | trim))) }}
   {{- end }}
+  {{- /* The database owner is no superuser here, so it cannot create this role; gwctl migrate
+     only checks its attributes and grants table privileges. Present whenever the database is,
+     because migrate needs it; it logs in only with auto-ban on. */}}
+  {{- if eq $role "gateway" }}
+  {{- $autoBanOn := eq (include "kramerius.gateway.autoBanEnabled" $) "true" }}
+  {{- $autoBanRole := dict "name" "gateway_autoban" "ensure" "present" "login" $autoBanOn "inherit" false "createdb" false "createrole" false "superuser" false "replication" false "bypassrls" false }}
+  {{- if $autoBanOn }}
+  {{- $_ := set $autoBanRole "passwordSecret" (dict "name" (include "kramerius.gateway.autoBanLoginSecretName" $)) }}
+  {{- end }}
+  {{- $managedRoles = append $managedRoles $autoBanRole }}
+  {{- end }}
   {{- if $managedRoles }}
   managed:
     roles:

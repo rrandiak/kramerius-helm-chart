@@ -415,7 +415,12 @@ in ClickHouse `default.gw_decisions` with its evidence and rerunnable SQL.
 Automatic decisions require both `gateway.policyStore.enabled` and
 `observability.detection.enabled`. The detector uses the `detector` ClickHouse
 credential and writes only the audit table; `gateway_autoban` is a restricted
-PostgreSQL login provisioned by the policy service migration. Set a month aside in
+PostgreSQL login. On CNPG the chart declares it as a managed role of `gateway-db`
+(no superuser, createdb, createrole, replication, bypassrls or inherit; login only with
+auto-ban on), because the database owner is not a superuser and cannot create it; the
+policy service migration checks those attributes and grants it SELECT on bans,
+allowlist and schema_version and INSERT on bans and audit. With a superuser owner (`pg`
+mode) the migration creates the role itself. Set a month aside in
 `dryrun`, review the target and TTL distribution in `gw_decisions`, then switch to
 `enforce` with a conservative decision cap.
 
@@ -435,7 +440,7 @@ PostgreSQL login provisioned by the policy service migration. Set a month aside 
 | `gateway.autoBan.maxTargetsActive` | `500` | Maximum active automatic targets. |
 | `gateway.autoBan.killSwitch` | `false` | When true, skips enforcement. |
 | `gateway.autoBan.password` | `""` | Required password for `gateway_autoban` unless `existingSecret` is set. |
-| `gateway.autoBan.existingSecret` | `""` | Existing Secret with a `password` key for the restricted writer. |
+| `gateway.autoBan.existingSecret` | `""` | Existing Secret with a `password` key for the restricted writer. With `gateway-db` on CNPG it must be `kubernetes.io/basic-auth` with `username: gateway_autoban`, because CNPG sets the role password from it. |
 | `gateway.autoBan.triggers.cohort.enabled` | `false` | Also evaluate header fingerprints for throttling. |
 
 ```yaml
@@ -520,7 +525,8 @@ On upgrade, the `clickhouse-maintenance` hook adds the `rl_client` column to exi
 | Deployment, Service | `gateway-policy-service` | `gateway.policyStore.enabled`; port 8080 |
 | CNPG Cluster | `gateway-db` | `policyStore.enabled` or `policyStore.database.provision` (see [database](../database/README.md)) |
 | CronJob, ConfigMap | `autoban` | `gateway.autoBan.enabled` (templates under `templates/observability/`) |
-| Secret | restricted `gateway_autoban` credential | `gateway.autoBan.enabled` without `existingSecret` |
+| Secret | `gateway-autoban`: restricted `gateway_autoban` credential | `gateway.autoBan.enabled` without `existingSecret` |
+| Secret | `gateway-autoban-login`: the same credential as basic-auth, for the CNPG managed role | as above, with `gateway-db` on CNPG |
 
 Redis keeps everything the legacy client and the publisher write. It runs RDB snapshots
 plus AOF (`appendfsync everysec`), so at most about a second of changes is lost on an

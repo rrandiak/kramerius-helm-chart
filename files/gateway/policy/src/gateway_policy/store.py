@@ -52,12 +52,64 @@ def migrate(url: str | None = None) -> None:
         migrate_autoban_role(conn)
 
 
+# Attributes the restricted writer must not have; each is a pg_roles column.
+AUTOBAN_FORBIDDEN_ATTRIBUTES = (
+    "rolsuper",
+    "rolcreatedb",
+    "rolcreaterole",
+    "rolreplication",
+    "rolbypassrls",
+    "rolinherit",
+)
+
+
 def migrate_autoban_role(conn: Any) -> None:
-    """Provision the detector login with only the policy writes it needs."""
-    password = os.getenv("GWCTL_AUTOBAN_PASSWORD")
-    exists = conn.execute(
-        "SELECT EXISTS(SELECT FROM pg_roles WHERE rolname='gateway_autoban') AS present"
+    """Provision the detector login with only the policy writes it needs.
+
+    Only a superuser may create the role or set its attributes: PostgreSQL 16+
+    refuses even NOSUPERUSER from anyone else. On CloudNativePG the database owner
+    is never a superuser, so the chart declares the role as a CNPG managed role
+    (attributes and password) and this function only checks it and grants table
+    privileges, which the owner may do.
+    """
+    is_superuser = conn.execute(
+        "SELECT rolsuper FROM pg_roles WHERE rolname = current_user"
     ).fetchone()[0]
+    role = conn.execute(
+        sql.SQL("SELECT {} FROM pg_roles WHERE rolname = 'gateway_autoban'").format(
+            sql.SQL(", ").join(map(sql.Identifier, AUTOBAN_FORBIDDEN_ATTRIBUTES))
+        )
+    ).fetchone()
+    if is_superuser:
+        provision_autoban_role(conn, exists=role is not None)
+    elif role is None:
+        raise RuntimeError(
+            "role gateway_autoban does not exist and the current user is not a superuser, "
+            "so it cannot create it. On CloudNativePG the chart creates it as a managed role "
+            "of the gateway database; elsewhere create it as a superuser: "
+            "CREATE ROLE gateway_autoban NOLOGIN NOINHERIT"
+        )
+    else:
+        unsafe = [name for name, value in zip(AUTOBAN_FORBIDDEN_ATTRIBUTES, role) if value]
+        if unsafe:
+            raise RuntimeError(
+                f"role gateway_autoban has {', '.join(unsafe)}; it must be a plain NOINHERIT "
+                "login. Fix it as a superuser, or in the CNPG managed role."
+            )
+
+    conn.execute("GRANT USAGE ON SCHEMA public TO gateway_autoban")
+    conn.execute("REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM gateway_autoban")
+    conn.execute("REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM gateway_autoban")
+    # schema_version too: the automated writer must refuse a schema it does not know,
+    # like every other client.
+    conn.execute("GRANT SELECT ON bans,allowlist,schema_version TO gateway_autoban")
+    conn.execute("GRANT INSERT ON bans,audit TO gateway_autoban")
+    conn.execute("GRANT USAGE ON SEQUENCE bans_id_seq,audit_id_seq TO gateway_autoban")
+
+
+def provision_autoban_role(conn: Any, exists: bool) -> None:
+    """Create the role and pin its attributes and password; superusers only."""
+    password = os.getenv("GWCTL_AUTOBAN_PASSWORD")
     if not exists:
         conn.execute(
             sql.SQL(
@@ -71,14 +123,6 @@ def migrate_autoban_role(conn: Any) -> None:
         conn.execute(
             sql.SQL("ALTER ROLE gateway_autoban LOGIN PASSWORD {}").format(sql.Literal(password))
         )
-    conn.execute("GRANT USAGE ON SCHEMA public TO gateway_autoban")
-    conn.execute("REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM gateway_autoban")
-    conn.execute("REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM gateway_autoban")
-    # schema_version too: the automated writer must refuse a schema it does not know,
-    # like every other client.
-    conn.execute("GRANT SELECT ON bans,allowlist,schema_version TO gateway_autoban")
-    conn.execute("GRANT INSERT ON bans,audit TO gateway_autoban")
-    conn.execute("GRANT USAGE ON SEQUENCE bans_id_seq,audit_id_seq TO gateway_autoban")
 
 
 def connect_autoban(url: str | None = None) -> psycopg.Connection[Any]:

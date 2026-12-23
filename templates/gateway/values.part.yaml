@@ -135,8 +135,10 @@ gateway:
     maxDecisionsPerRun: 20
     maxTargetsActive: 500
     killSwitch: false
-    # Restricted gateway_autoban database login password, or an existing Secret
-    # with a `password` key. Required when enabled.
+    # Restricted gateway_autoban database login password, or an existing Secret.
+    # Required when enabled. With the gateway database on CNPG the existing Secret must be
+    # kubernetes.io/basic-auth with `username: gateway_autoban` and `password`: CNPG creates
+    # the role (a managed role of gateway-db) and sets its password from it.
     password: ""
     existingSecret: ""
     trigger:

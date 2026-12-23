@@ -11,6 +11,15 @@ app.kubernetes.io/component: gateway
 {{- end }}
 
 {{/*
+The basic-auth Secret CNPG sets the gateway_autoban password from: a managed role's
+passwordSecret needs `username` and `password`, the app Secret has only `password`,
+and a Secret's type cannot change in place. existingSecret serves both when set.
+*/}}
+{{- define "kramerius.gateway.autoBanLoginSecretName" -}}
+{{- (((.Values.gateway | default dict).autoBan | default dict).existingSecret | default "") | trim | default "gateway-autoban-login" -}}
+{{- end }}
+
+{{/*
 Management client (FastAPI) labels.
 */}}
 {{- define "kramerius.gateway.management.matchLabels" -}}

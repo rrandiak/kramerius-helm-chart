@@ -3,6 +3,17 @@
 All notable changes to this chart are documented here. This project follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.4.2] - Unreleased
+
+### Fixed
+
+- The gateway policy migration (`gwctl migrate`, run by `files/gateway/migrate-gw-state.sh` and at every policy service start) failed on CloudNativePG with `permission denied to create role`: it created and altered the `gateway_autoban` role, which PostgreSQL 16+ allows only a superuser, and the CNPG database owner is none. The chart now declares `gateway_autoban` as a CNPG managed role of `gateway-db` (no superuser, createdb, createrole, replication, bypassrls or inherit; login only with auto-ban on); the migration checks those attributes and only grants table privileges. With a superuser owner (`pg` mode) it still creates the role itself (`gateway.policyStore.database.provision`, `gateway.policyStore.enabled`, `gateway.autoBan.enabled`).
+- `files/gateway/migrate-gw-state.sh` no longer needs a local `redis-cli` (it falls back to Docker, which `--image` already needs), and reports an unreachable `gateway-redis` with the kubectl context it used instead of failing later with `Connection refused`.
+
+### Upgrade notes
+
+The fix is in the policy image as well as the chart: build and push `kramerius-gateway-policy:1.4.2` (`make policy-release REGISTRY=…`) and point `gateway.image.policy.tag` at it before running the import or enabling the policy store. With `gateway-db` on CNPG, a `gateway.autoBan.existingSecret` must now be `kubernetes.io/basic-auth` with `username: gateway_autoban`; the chart-managed credential gets a second Secret, `gateway-autoban-login`, for that.
+
 ## [1.4.1] - 2026-12-23
 
 ### Fixed

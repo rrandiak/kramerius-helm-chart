@@ -11,6 +11,7 @@ import psycopg
 import pytest
 import yaml
 from click.testing import CliRunner
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from gateway_policy.cli import main
 from gateway_policy.compile import compile_snapshot
@@ -329,3 +330,80 @@ def test_compile_is_independent_of_the_connection_row_factory(db):
     assert via_dict == compile_snapshot(db)
     assert via_dict["bans"]["cidrs"][0]["target"] == "192.0.2.1/32"
     assert via_dict["global_rules"][0]["windowSeconds"] == 60
+
+
+# CloudNativePG bootstraps the gateway database with a non-superuser owner and creates
+# gateway_autoban itself, as a managed role. The tests above all run as the superuser.
+CNPG_OWNER = "cnpg_owner"
+CNPG_DATABASE = "cnpg_gateway"
+
+
+def as_user(user: str, password: str, dbname: str) -> str:
+    params = conninfo_to_dict(URL)
+    params.update(user=user, password=password, dbname=dbname)
+    return make_conninfo(**params)
+
+
+def drop_autoban_role(superuser: psycopg.Connection) -> None:
+    if not superuser.execute("SELECT 1 FROM pg_roles WHERE rolname = 'gateway_autoban'").fetchone():
+        return
+    databases = [
+        row[0]
+        for row in superuser.execute(
+            "SELECT datname FROM pg_database WHERE datallowconn AND datname <> 'template1'"
+        )
+    ]
+    for dbname in databases:
+        with psycopg.connect(as_user("postgres", "test", dbname), autocommit=True) as conn:
+            conn.execute("DROP OWNED BY gateway_autoban")
+    superuser.execute("DROP ROLE gateway_autoban")
+
+
+@pytest.fixture
+def cnpg_owner():
+    """A database owned by a non-superuser and no gateway_autoban role, as CNPG bootstraps it.
+    Yields a superuser connection playing the CNPG operator. The `db` fixture re-creates
+    the role for the tests that need it."""
+    with psycopg.connect(URL, autocommit=True) as superuser:
+        drop_autoban_role(superuser)
+        superuser.execute(f"DROP DATABASE IF EXISTS {CNPG_DATABASE}")
+        superuser.execute(f"DROP ROLE IF EXISTS {CNPG_OWNER}")
+        superuser.execute(f"CREATE ROLE {CNPG_OWNER} LOGIN PASSWORD 'owner-test'")
+        superuser.execute(f"CREATE DATABASE {CNPG_DATABASE} OWNER {CNPG_OWNER}")
+        yield superuser
+        drop_autoban_role(superuser)
+        superuser.execute(f"DROP DATABASE {CNPG_DATABASE}")
+        superuser.execute(f"DROP ROLE {CNPG_OWNER}")
+
+
+def test_cnpg_owner_without_the_role_fails_clearly_and_changes_nothing(cnpg_owner):
+    with pytest.raises(RuntimeError, match="gateway_autoban does not exist"):
+        migrate(as_user(CNPG_OWNER, "owner-test", CNPG_DATABASE))
+
+    with psycopg.connect(as_user(CNPG_OWNER, "owner-test", CNPG_DATABASE)) as conn:
+        assert (
+            conn.execute("SELECT to_regclass('public.bans')").fetchone()[0] is None
+        )  # rolled back
+
+
+def test_cnpg_owner_migrates_with_the_managed_role_and_keeps_its_password(cnpg_owner, monkeypatch):
+    cnpg_owner.execute("CREATE ROLE gateway_autoban LOGIN NOINHERIT PASSWORD 'set-by-cnpg'")
+    monkeypatch.setenv("GWCTL_AUTOBAN_PASSWORD", "not-this-one")
+
+    migrate(as_user(CNPG_OWNER, "owner-test", CNPG_DATABASE))
+
+    with psycopg.connect(as_user("gateway_autoban", "set-by-cnpg", CNPG_DATABASE)) as autoban:
+        assert autoban.execute("SELECT version FROM schema_version").fetchone()[0] == SCHEMA_VERSION
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            autoban.execute("DELETE FROM bans")  # INSERT only, as on the superuser path
+
+
+@pytest.mark.parametrize(
+    "attributes, reported",
+    [("CREATEDB NOINHERIT", "rolcreatedb"), ("", "rolinherit")],
+)
+def test_cnpg_owner_refuses_an_overprivileged_role(cnpg_owner, attributes, reported):
+    cnpg_owner.execute(f"CREATE ROLE gateway_autoban NOLOGIN {attributes}")
+
+    with pytest.raises(RuntimeError, match=reported):
+        migrate(as_user(CNPG_OWNER, "owner-test", CNPG_DATABASE))
