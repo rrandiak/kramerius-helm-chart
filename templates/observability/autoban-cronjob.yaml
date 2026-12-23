@@ -146,6 +146,10 @@ spec:
                   value: {{ $hc.maxCookiePct | default 1 | toString | quote }}
                 - name: COHORT_MAX_ENDPOINTS
                   value: {{ $hc.maxEndpoints | default 6 | toString | quote }}
+                - name: COHORT_MAX_BROWSING_PCT
+                  value: {{ $hc.maxBrowsingPct | default 20 | toString | quote }}
+                - name: COHORT_BROWSE_MIN_ENDPOINTS
+                  value: {{ $hc.browseMinEndpoints | default 4 | toString | quote }}
               volumeMounts:
                 - name: autoban
                   mountPath: /autoban

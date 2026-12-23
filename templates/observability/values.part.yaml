@@ -303,6 +303,11 @@ observability:
         maxCookiePct: 1
         # Maximum distinct endpoints in the hour.
         maxEndpoints: 6
+        # Maximum percent of the cohort's IPs that browse: reach browseMinEndpoints distinct
+        # endpoints across all their fingerprints in the hour. A browser on the Kramerius
+        # client splits into several narrow fingerprints; a narrow bot reaches nothing else.
+        maxBrowsingPct: 20
+        browseMinEndpoints: 4
       # A Chromium-family UA without the client hints modern browsers send.
       forgedUa:
         enabled: true

@@ -1376,6 +1376,8 @@ observability:
         minAsns: 3      # Distinct non-empty ASN organisations.
         maxCookiePct: 1 # Maximum share of requests with cookies, in percent.
         maxEndpoints: 6 # Maximum distinct endpoints in the hour.
+        maxBrowsingPct: 20     # Maximum percent of its IPs that browse (see values.part.yaml).
+        browseMinEndpoints: 4  # Distinct endpoints, across fingerprints, that count as browsing.
       # Chrome-family User-Agent without modern Chromium client hints.
       forgedUa:
         enabled: true      # Enables the forged Chromium User-Agent detector.

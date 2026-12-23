@@ -46,7 +46,9 @@ def main() -> int:
             "min_ips": os.environ.get("COHORT_MIN_IPS", "200"),
             "min_asns": os.environ.get("COHORT_MIN_ASNS", "3"),
             "max_cookie_pct": os.environ.get("COHORT_MAX_COOKIE_PCT", "1"),
-            "max_endpoints": os.environ.get("COHORT_MAX_ENDPOINTS", "6")}
+            "max_endpoints": os.environ.get("COHORT_MAX_ENDPOINTS", "6"),
+            "max_browsing_pct": os.environ.get("COHORT_MAX_BROWSING_PCT", "20"),
+            "browse_min_endpoints": os.environ.get("COHORT_BROWSE_MIN_ENDPOINTS", "4")}
         raw = clickhouse(source, query_params)
         candidates.extend(json.loads(line) for line in raw.splitlines() if line.strip())
     args = ["gwctl", "autoban", "run", "--mode", os.environ["AUTO_BAN_MODE"],

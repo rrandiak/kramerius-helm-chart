@@ -174,6 +174,13 @@ entry here; templates do not need a second list to drift out of sync.
   {{- if le (int ($cohort.maxEndpoints | default 0)) 0 -}}
     {{- fail "observability.detection.detectors.headerCohort.maxEndpoints must be greater than zero" -}}
   {{- end -}}
+  {{- $browsingPct := float64 ($cohort.maxBrowsingPct | default 0) -}}
+  {{- if or (lt $browsingPct 0.0) (gt $browsingPct 100.0) -}}
+    {{- fail "observability.detection.detectors.headerCohort.maxBrowsingPct must be between 0 and 100" -}}
+  {{- end -}}
+  {{- if le (int ($cohort.browseMinEndpoints | default 0)) 0 -}}
+    {{- fail "observability.detection.detectors.headerCohort.browseMinEndpoints must be greater than zero" -}}
+  {{- end -}}
 {{- end -}}
 {{- $forged := ($detectors.forgedUa | default dict) -}}
 {{- if and ($forged.enabled | default false) (le (int ($forged.minRequests | default 0)) 0) -}}
@@ -197,7 +204,7 @@ entry here; templates do not need a second list to drift out of sync.
   "newException" (dict "file" "new-exception" "params" (dict "lookback_days" "lookbackDays"))
   "upstreamSkew" (dict "file" "upstream-skew" "params" (dict "share_factor" "shareFactor" "queue_ms" "queueMs"))
   "stalledProcess" (dict "file" "stalled-process" "params" (dict "no_progress_minutes" "noProgressMinutes" "max_running_minutes" "maxRunningMinutes"))
-  "headerCohort" (dict "file" "header-cohort" "params" (dict "min_ips" "minIps" "min_asns" "minAsns" "max_cookie_pct" "maxCookiePct" "max_endpoints" "maxEndpoints"))
+  "headerCohort" (dict "file" "header-cohort" "params" (dict "min_ips" "minIps" "min_asns" "minAsns" "max_cookie_pct" "maxCookiePct" "max_endpoints" "maxEndpoints" "max_browsing_pct" "maxBrowsingPct" "browse_min_endpoints" "browseMinEndpoints"))
   "forgedUa" (dict "file" "forged-ua" "params" (dict "forged_ua_min_requests" "minRequests"))
   "fakeCrawler" (dict "file" "fake-crawler" "params" (dict "fake_crawler_min_requests" "minRequests"))
   | toJson -}}
