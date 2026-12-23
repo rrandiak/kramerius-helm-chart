@@ -8,7 +8,7 @@ a list drifts (it once hashed collector values into the ClickHouse pod and misse
 the collector's own config, so collector changes restarted the wrong pod).
 */}}
 {{- define "kramerius.checksum.clickhousePod" -}}
-{{- $config := include (print $.Template.BasePath "/observability/clickhouse-net-configmap.yaml") . -}}
+{{- $config := (include (print $.Template.BasePath "/observability/clickhouse-net-configmap.yaml") . | fromYaml).data -}}
 {{- $d := ((.Values.observability | default dict).detection | default dict) -}}
 {{- mustToJson (dict "config" $config "credentials" (include "kramerius.checksum.clickhouseCredentials" .) "processDatabasePassword" ($d.processDatabasePassword | default "")) | sha256sum -}}
 {{- end }}
@@ -19,7 +19,7 @@ the collector's own config, so collector changes restarted the wrong pod).
 {{- end }}
 
 {{- define "kramerius.checksum.otelCollectorPod" -}}
-{{- $config := include (print $.Template.BasePath "/observability/otel-collector-configmap.yaml") . -}}
+{{- $config := (include (print $.Template.BasePath "/observability/otel-collector-configmap.yaml") . | fromYaml).data -}}
 {{- mustToJson (dict "config" $config "credentials" (include "kramerius.checksum.clickhouseCredentials" .)) | sha256sum -}}
 {{- end }}
 

@@ -115,4 +115,21 @@ else
   failed=1
 fi
 
+# A checksum that hashes rendered metadata changes with the helm.sh/chart label, so every
+# release restarted ClickHouse and the collector. A version bump alone must roll nothing.
+all_checksums() {
+  helm template kramerius "$1" -f "$CHART_ROOT/values.maximal.yaml" -f "$CHART_ROOT/ci/values.ci.yaml" |
+    awk '$1 ~ /^checksum\// { print $1, $2 }' | sort
+}
+bumped_chart="$(mktemp -d)"
+cp -r "$CHART_ROOT/." "$bumped_chart/"
+sed -i 's/^version: .*/version: 99.0.0/' "$bumped_chart/Chart.yaml"
+if diff <(all_checksums "$CHART_ROOT") <(all_checksums "$bumped_chart") >"$bumped_chart.diff"; then
+  echo "ok   a chart version bump alone rolls no pod"
+else
+  echo "FAIL a chart version bump alone rolls pods: $(grep -c '^>' "$bumped_chart.diff") checksum(s) changed"
+  failed=1
+fi
+rm -rf "$bumped_chart" "$bumped_chart.diff"
+
 exit "$failed"
